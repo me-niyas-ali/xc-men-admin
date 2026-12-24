@@ -154,7 +154,7 @@ export const DEFAULT_STORE_SETTINGS = {
 // Granular Permission Definitions & Role Presets (Owner & Manager only)
 export const ALL_PERMISSIONS = [
   { key: 'dashboard', label: 'Dashboard & KPIs' },
-  { key: 'catalog', label: 'Products, Colourways, Categories, Brands & SKUs' },
+  { key: 'catalog', label: 'Products, Categories, Brands & SKUs' },
   { key: 'inventory', label: 'Inventory, Stock Logs, Suppliers & Purchase Orders' },
   { key: 'orders', label: 'Orders, Cancellations & Invoices' },
   { key: 'payments', label: 'UPI Verification & Refunds' },

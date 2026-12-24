@@ -250,11 +250,11 @@ For refund assistance, contact {{supportEmail}} or {{supportPhone}}.`,
 
 2. Eligibility Criteria
 • The item must be brand new, unused, unwashed, and returned with all original tags and packaging intact.
-• Exchanges are subject to size / colourway stock availability at the time of approval.
+• Exchanges are subject to size and product stock availability at the time of approval.
 
-3. Size & Colourway Exchanges
-• You may request a different size or another colourway of the same style code, subject to availability.
-• If your requested size or colourway is out of stock, you may choose an eligible store refund or alternate product of equal value.
+3. Size & Product Exchanges
+• You may request a different size or alternate colour/product, subject to availability.
+• If your requested size or item is out of stock, you may choose an eligible store refund or alternate product of equal value.
 
 4. Processing Time
 • Once the original item is received and passes inspection, the replacement item is dispatched within 24–48 business hours.
@@ -730,8 +730,8 @@ export function renderRankBars(items, { valueFormatter = fmtNum, barClass = '' }
   return `<div class="bar-list">${items.map(i => `
     <div class="bar-row">
       <div class="bar-row-head">
-        <span class="truncate">${esc(i.label)}</span>
-        <strong class="tabular">${esc(valueFormatter(i.value))}</strong>
+        <span class="truncate bar-row-label" title="${esc(i.label)}">${esc(i.label)}</span>
+        <strong class="tabular bar-row-val">${esc(valueFormatter(i.value))}</strong>
       </div>
       <div class="bar-track"><div class="bar-fill ${barClass}" style="width:${Math.max(3, (Number(i.value || 0) / max) * 100).toFixed(1)}%"></div></div>
     </div>`).join('')}</div>`;

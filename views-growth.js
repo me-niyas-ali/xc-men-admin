@@ -444,10 +444,18 @@ export async function renderHomepage(root, { app }) {
     </div>
   `;
 
+  let annTimer = null;
+  let annIdx = 0;
+  let annPaused = false;
+  const clearAnnTimer = () => { if (annTimer) { clearInterval(annTimer); annTimer = null; } };
+
   const renderPreview = () => {
+    clearAnnTimer();
     const pv = root.querySelector('#hp-live-preview');
     if (!pv) return;
     const activeAnns = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim());
+    const annDur = Math.max(2, Number(root.querySelector('#hp-ann-dur').value || 4));
+    if (annIdx >= activeAnns.length) annIdx = 0;
     const heroActive = root.querySelector('#hp-hero-act').checked;
     const eye = root.querySelector('#hp-h-eye').value.trim();
     const head = root.querySelector('#hp-h-head').value.trim() || 'Headline Preview';
@@ -472,12 +480,22 @@ export async function renderHomepage(root, { app }) {
             const img = safeUrl(p.images?.[0] || '');
             return `<div class="hp-prev-prod-card">
               <div class="hp-prev-prod-img" style="${img ? `background-image:url('${esc(img)}')` : ''}"></div>
-              <div class="hp-prev-prod-meta"><div class="fw-600 truncate">${esc(p.title)}</div><div class="text-muted tabular">${esc(fmtMoney(p.price || 0))}</div></div>
+              <div class="hp-prev-prod-meta"><div class="fw-600 truncate" title="${esc(p.title)}">${esc(p.title)}</div><div class="text-muted tabular">${esc(fmtMoney(p.price || 0))}</div></div>
             </div>`;
           }).join('') : [1, 2, 3, 4].map(n => `<div class="hp-prev-prod-card"><div class="hp-prev-prod-img"></div><div class="hp-prev-prod-meta"><div class="text-muted">Sample Item ${n}</div></div></div>`).join('')}
         </div>
       </div>`;
     }).join('');
+
+    const annHtml = activeAnns.length ? `
+      <div class="hp-ann-carousel" id="hp-ann-carousel" title="Hover to pause · ${annDur}s rotation">
+        ${activeAnns.length > 1 ? `<button type="button" class="hp-ann-arrow prev" id="hp-ann-prev" aria-label="Previous announcement">‹</button>` : ''}
+        <div class="hp-ann-track" id="hp-ann-track">
+          ${activeAnns.map(a => `<div class="hp-ann-slide">${esc(a.text)}</div>`).join('')}
+        </div>
+        ${activeAnns.length > 1 ? `<button type="button" class="hp-ann-arrow next" id="hp-ann-next" aria-label="Next announcement">›</button>` : ''}
+        ${activeAnns.length > 1 ? `<div class="hp-ann-dots">${activeAnns.map((_, i) => `<button type="button" class="hp-ann-dot ${i === annIdx ? 'active' : ''}" data-ann-dot="${i}" aria-label="Slide ${i + 1}"></button>`).join('')}</div>` : ''}
+      </div>` : `<div class="hp-prev-ann" style="background:#ecece6;color:#777">Announcement bar hidden (no active messages)</div>`;
 
     pv.innerHTML = `
       <div class="hp-prev-chrome">
@@ -485,7 +503,7 @@ export async function renderHomepage(root, { app }) {
         <span>${esc(app.storeName())} — Storefront Preview</span>
         <span>${activeAnns.length} ann · ${activeBans.length} banner(s) · ${featCats.length} cat(s)</span>
       </div>
-      ${activeAnns.length ? `<div class="hp-prev-ann">${esc(activeAnns[0].text)}${activeAnns.length > 1 ? ` <span style="opacity:0.65;font-weight:400">(+${activeAnns.length - 1} rotating every ${esc(root.querySelector('#hp-ann-dur').value || 4)}s)</span>` : ''}</div>` : `<div class="hp-prev-ann" style="background:#ecece6;color:#777">Announcement bar hidden (no active messages)</div>`}
+      ${annHtml}
       <div class="hp-prev-nav">
         <span class="hp-prev-brand">${esc(app.storeName())}</span>
         <div class="hp-prev-links"><span>Shop</span><span>New</span><span>Categories</span><span>Track</span></div>
@@ -521,6 +539,34 @@ export async function renderHomepage(root, { app }) {
         </div>` : ''}
       ${sectionsHtml}
     `;
+
+    if (activeAnns.length > 1) {
+      const car = pv.querySelector('#hp-ann-carousel');
+      const track = pv.querySelector('#hp-ann-track');
+      const dots = [...pv.querySelectorAll('[data-ann-dot]')];
+      const syncDots = (idx) => dots.forEach((d, i) => d.classList.toggle('active', i === idx));
+      const goTo = (nextIdx, instant = false) => {
+        annIdx = (nextIdx + activeAnns.length) % activeAnns.length;
+        track.scrollTo({ left: annIdx * track.clientWidth, behavior: instant ? 'auto' : 'smooth' });
+        syncDots(annIdx);
+      };
+      // Restore current slide position without jump flicker
+      if (annIdx > 0) requestAnimationFrame(() => goTo(annIdx, true));
+      pv.querySelector('#hp-ann-prev')?.addEventListener('click', () => goTo(annIdx - 1));
+      pv.querySelector('#hp-ann-next')?.addEventListener('click', () => goTo(annIdx + 1));
+      dots.forEach(d => d.addEventListener('click', () => goTo(Number(d.dataset.annDot))));
+      track.addEventListener('scroll', debounce(() => {
+        if (!track.clientWidth) return;
+        const next = Math.round(track.scrollLeft / track.clientWidth);
+        if (next !== annIdx && next >= 0 && next < activeAnns.length) { annIdx = next; syncDots(annIdx); }
+      }, 80));
+      car.addEventListener('mouseenter', () => { annPaused = true; });
+      car.addEventListener('mouseleave', () => { annPaused = false; });
+      annTimer = setInterval(() => {
+        if (!document.body.contains(pv)) { clearAnnTimer(); return; }
+        if (!annPaused && track.clientWidth > 0) goTo(annIdx + 1);
+      }, annDur * 1000);
+    }
   };
 
   const renderAnns = () => {
@@ -1334,11 +1380,12 @@ export async function renderReports(root, { app }) {
     bindSearch('Search order ID, customer, status, payment…');
     exportData = { name: 'xcmen-sales-report', headers: ['orderId', 'date', 'customer', 'status', 'subtotal', 'discount', 'shippingFee', 'total', 'refundedAmount'], rows: filteredOrders.map(o => ({ orderId: o.orderNumber || o.id, date: fmtDate(o.createdAt || o.createdAtMs), customer: o.customerName || '', status: o.status, subtotal: o.subtotal || 0, discount: o.discount || 0, shippingFee: o.shippingFee || 0, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
   } else if (repTab === 'products') {
+    const prodById = Object.fromEntries(state.cache.products.map(p => [p.id, p]));
     const perf = {};
-    state.cache.products.forEach(p => { perf[p.id] = { title: p.title, style: p.styleCode, colour: p.colour, units: 0, revenue: 0 }; });
+    state.cache.products.forEach(p => { perf[p.id] = { title: p.title, style: (p.styleCode || '').toUpperCase(), colour: p.colour, units: 0, revenue: 0 }; });
     valid.forEach(o => (o.items || []).forEach(it => {
       const qty = Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0));
-      if (!perf[it.productId]) perf[it.productId] = { title: it.title || 'Item', style: '', colour: it.colour || '', units: 0, revenue: 0 };
+      if (!perf[it.productId]) perf[it.productId] = { title: it.title || 'Item', style: (it.styleCode || prodById[it.productId]?.styleCode || '').toUpperCase(), colour: it.colour || '', units: 0, revenue: 0 };
       perf[it.productId].units += qty;
       perf[it.productId].revenue += qty * Number(it.unitPrice ?? it.price ?? 0);
     }));
@@ -1347,22 +1394,22 @@ export async function renderReports(root, { app }) {
       .sort((a, b) => b.revenue - a.revenue);
     body.innerHTML = `<div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th>Style / Colour</th><th class="num">Units Sold</th><th class="num">Revenue</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td>${esc(x.title)}</td><td>${esc(x.style)} · ${esc(x.colour)}</td><td class="num">${x.units}</td><td class="num fw-600">${esc(fmtMoney(x.revenue))}</td></tr>`).join('') : `<tr><td colspan="4" class="text-center text-muted" style="padding:18px">No matching products.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th class="num">Units Sold</th><th class="num">Revenue</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td><span class="style-code-badge">${esc(x.style || '—')}</span></td><td><div class="clamp-2 fw-600" title="${esc(x.title)}">${esc(x.title)}</div></td><td>${esc(x.colour || '—')}</td><td class="num">${x.units}</td><td class="num fw-600">${esc(fmtMoney(x.revenue))}</td></tr>`).join('') : `<tr><td colspan="5" class="text-center text-muted" style="padding:18px">No matching products.</td></tr>`}</tbody></table></div>
     </div>`;
-    bindSearch('Search product name, style code, or colour…');
-    exportData = { name: 'xcmen-product-performance', headers: ['title', 'style', 'colour', 'units', 'revenue'], rows: list };
+    bindSearch('Search style code, product name, or colour…');
+    exportData = { name: 'xcmen-product-performance', headers: ['style', 'title', 'colour', 'units', 'revenue'], rows: list };
   } else if (repTab === 'inventory') {
     const list = state.cache.products.map(p => {
       const units = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
       const cost = getCostPrice(p.id);
-      return { title: p.title, styleCode: p.styleCode, colour: p.colour, units, cost, valuation: units * cost };
+      return { styleCode: (p.styleCode || '').toUpperCase(), title: p.title, colour: p.colour, units, cost, valuation: units * cost };
     }).filter(x => !q || [x.title, x.styleCode, x.colour].join(' ').toLowerCase().includes(q));
     body.innerHTML = `<div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th>Style</th><th>Colour</th><th class="num">Units</th><th class="num">Unit Cost</th><th class="num">Valuation</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td>${esc(x.title)}</td><td class="mono">${esc(x.styleCode || '—')}</td><td>${esc(x.colour)}</td><td class="num">${x.units}</td><td class="num">${esc(fmtMoney(x.cost))}</td><td class="num fw-600">${esc(fmtMoney(x.valuation))}</td></tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:18px">No matching inventory items.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th class="num">Units</th><th class="num">Unit Cost</th><th class="num">Valuation</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td><span class="style-code-badge">${esc(x.styleCode || '—')}</span></td><td><div class="clamp-2 fw-600" title="${esc(x.title)}">${esc(x.title)}</div></td><td>${esc(x.colour || '—')}</td><td class="num">${x.units}</td><td class="num">${esc(fmtMoney(x.cost))}</td><td class="num fw-600">${esc(fmtMoney(x.valuation))}</td></tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:18px">No matching inventory items.</td></tr>`}</tbody></table></div>
     </div>`;
-    bindSearch('Search product, style code, or colour…');
-    exportData = { name: 'xcmen-inventory-report', headers: ['title', 'styleCode', 'colour', 'units', 'cost', 'valuation'], rows: list };
+    bindSearch('Search style code, product, or colour…');
+    exportData = { name: 'xcmen-inventory-report', headers: ['styleCode', 'title', 'colour', 'units', 'cost', 'valuation'], rows: list };
   } else if (repTab === 'customers') {
     const stats = {};
     orders.forEach(o => {

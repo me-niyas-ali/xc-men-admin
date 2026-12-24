@@ -14,8 +14,8 @@ Production-ready, mobile-friendly, **zero-build** e-commerce administration cons
 | `utils.js` | XSS escaping, INR formatting, Code 128B vector SVG barcode generator, RFC-4180 CSV parser/exporter, responsive pure-SVG charts, WhatsApp template engine, date-range calculator |
 | `app.js` | Router, auth verification, live `settings/store` branding sync, order/returns badge listeners, reusable Modal/Confirm/Drawer/Toast primitives, Command Palette, Print Document Engine |
 | `views-core.js` | Dashboard (20 KPIs, 7 date presets, trends & rankings), Orders (full & partial cancellation, restock guard, audited edits), Payments & manual UPI verification, Refunds, Shipments, Returns & Exchanges, Customers |
-| `views-catalog.js` | Products CRUD (5 images, private cost isolation), SKUs & Barcodes (+ camera `BarcodeDetector` & USB scanner), Colourways (`styleCode` grouping), Categories (with 9-category seeder & safe reassignment), Brands, Atomic Inventory & Logs, Suppliers, Purchase Orders (receive-only stock increase), Validated Bulk CSV Import/Export |
-| `views-growth.js` | Coupons (exact uppercase doc lookup), Marketing & Promotions, Homepage CMS (with promotional banners), Store Settings, Shipping Zones (+ live PIN checker), Reviews Moderation, Notifications, Support Tickets, Dynamic Policies Editor, Reports & Analytics (6 tabs + CSV), Owner-only Admin Users & Roles, Immutable Activity Logs |
+| `views-catalog.js` | Products CRUD (5 images, private cost isolation, independent product per colour), SKUs & Barcodes (compact product table + drawer + camera `BarcodeDetector` & USB scanner), Categories (with 9-category seeder & safe reassignment), Brands, Atomic Inventory & Logs, Suppliers, Purchase Orders (details drawer + receive-only stock increase), Validated Bulk CSV Import/Export |
+| `views-growth.js` | Coupons (exact uppercase doc lookup), Marketing & Promotions, Homepage CMS (live preview + announcement carousel), Store Settings, Shipping Zones (+ live PIN checker), Reviews Moderation, Notifications, Support Tickets, Dynamic Policies Editor, Reports & Analytics (6 tabs + CSV), Owner & Manager Admin Users, Immutable Activity Logs |
 | `firestore.rules` | Production Firestore Security Rules enforcing RBAC, public/private boundaries, exact-doc coupon lookup, moderated reviews, immutable audit & inventory logs |
 
 ---
@@ -24,11 +24,11 @@ Production-ready, mobile-friendly, **zero-build** e-commerce administration cons
 
 | Collection / Doc | Ownership | Public Read | Notes |
 |---|---|---|---|
-| `settings/store` | Admin (`settings`) | Yes | Live store name, logo, currency (`₹`), COD/UPI config, shipping, tax, GST, WhatsApp templates |
+| `settings/store` | Admin (`settings`) | Yes | Live store name, logo, currency (`₹`), COD/UPI config, shipping (`₹99` KL / `₹199` outside), 7-day return window, tax, GST, WhatsApp templates |
 | `settings/homepage` | Admin (`homepage`) | Yes | Announcement bar, hero section, promotional banners, featured categories, section visibility/limits |
 | `settings/policies` | Admin (`policies`) | Yes | Shipping, returns, refunds, exchanges, privacy, terms (supports `{{storeName}}` variables) |
 | `settings/marketing` | Admin (`marketing`) | Yes | Flash sales, bundles, BXGY, curated collections, loyalty/referral schema |
-| `products/{id}` | Admin (`catalog` / `inventory`) | Active only | Separate document per colourway sharing uppercase `styleCode`. **NO `costPrice` stored here.** |
+| `products/{id}` | Admin (`catalog` / `inventory`) | Active only | Separate independent product document per colour (no grouping/colourway linking). **NO `costPrice` stored here.** |
 | `product_private/{id}` | Admin (`catalog` / `inventory`) | **Never** | Stores `costPrice` & private internal fields so public product queries never leak margins |
 | `categories/{slug}` | Admin (`catalog`) | Active only | Initial 9: Shirts, T-shirts, Pants, Jeans, Shorts, Hoodies, Jackets, Socks, Underwears |
 | `brands/{slug}` | Admin (`catalog`) | Active only | Brand directory with logo, description, sortOrder, active |
@@ -110,7 +110,7 @@ Direct client-side Firestore writes are acceptable for admin operations protecte
 2. Admin changes store name in `settings/store` → Storefront header, footer, title, invoices, receipts, WhatsApp templates & policies update live.
 3. Admin seeds/creates a category → Storefront displays only active categories.
 4. Admin creates a product with up to 5 images & cost price → Storefront displays product **without** exposing `costPrice`.
-5. Admin creates a second colourway with the same uppercase `styleCode` → Storefront displays "More Colors" switcher.
+5. Admin creates separate product documents per colour (each with its own images, price, SKUs & size stock).
 6. Admin checks SKUs & Barcodes → Code 128B SVGs render cleanly & duplicates trigger alert.
 7. Admin adjusts size-wise stock with mandatory reason → `inventory_logs` entry written & storefront reflects stock instantly.
 8. Admin creates a PO and marks partial/full receipt → Stock increases ONLY on receipt with `PURCHASE_IN` log.

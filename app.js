@@ -14,7 +14,7 @@ import {
   draftStore, setBtnLoading, withBtnLoading, debounce, safeUrl
 } from './utils.js';
 import { renderDashboard, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
-import { renderProducts, renderSkus, renderColourways, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
+import { renderProducts, renderSkus, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
 import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderNotifications, renderSupport, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
 
 // ---------- Global Shared Application State ----------
@@ -61,7 +61,6 @@ export const NAV_GROUPS = [
     label: 'Catalog',
     items: [
       { id: 'products', label: 'Products', icon: 'box', perm: 'catalog', subtitle: 'Manage products, pricing, SEO & media' },
-      { id: 'colourways', label: 'Colourways', icon: 'palette', perm: 'catalog', subtitle: 'Link separate product docs by style code' },
       { id: 'skus', label: 'SKUs & Barcodes', icon: 'barcode', perm: 'catalog', subtitle: 'Size-level SKUs, Code 128 labels & scanner' },
       { id: 'categories', label: 'Categories', icon: 'layers', perm: 'catalog', subtitle: 'Storefront navigation & category rules' },
       { id: 'brands', label: 'Brands', icon: 'tag', perm: 'catalog', subtitle: 'Manage menswear brands & logos' },
@@ -115,7 +114,6 @@ const FLAT_NAV = NAV_GROUPS.flatMap(g => g.items);
 const ROUTE_RENDERERS = {
   dashboard: renderDashboard,
   products: renderProducts,
-  colourways: renderColourways,
   skus: renderSkus,
   categories: renderCategories,
   brands: renderBrands,
@@ -176,7 +174,7 @@ export function toast(message, type = 'info', duration = 3600) {
   if (!container) return;
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `<span>${esc(message)}</span><button type="button" style="border:0;background:none;color:inherit;cursor:pointer;font-size:16px;padding:0 2px" aria-label="Dismiss">×</button>`;
+  el.innerHTML = `<span class="toast-msg">${esc(message)}</span><button type="button" class="toast-close" aria-label="Close notification">×</button>`;
   const close = () => el.remove();
   el.querySelector('button').onclick = close;
   container.appendChild(el);
