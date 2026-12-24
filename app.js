@@ -941,3 +941,11 @@ getDoc(doc(db, COLLECTIONS.settings, 'store')).then(snap => {
 }).catch(() => {});
 
 onAuthStateChanged(auth, verifyAdminAndBoot);
+
+// Safety fallback: never leave the boot splash spinning indefinitely
+setTimeout(() => {
+  const boot = document.getElementById('boot-screen');
+  if (boot && !boot.classList.contains('hidden')) {
+    showScreen('auth-screen');
+  }
+}, 6000);
