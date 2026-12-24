@@ -10,7 +10,7 @@ import {
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
-  computeDateRange, downloadCsv, debounce, safeUrl
+  computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId
 } from './utils.js';
 
 // Shared helper to check if an order is inside the active date range
@@ -360,6 +360,7 @@ export async function renderOrders(root, { app, params = {} }) {
       </div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="ord-export-btn">${icon('download', 15)} Export CSV</button>
+        <button class="btn btn-primary" id="ord-create-btn">${icon('plus', 15)} Create Order</button>
       </div>
     </div>
 
@@ -392,6 +393,7 @@ export async function renderOrders(root, { app, params = {} }) {
                 <td>
                   <strong class="mono">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
                   ${o.cancellationRequest?.status === 'pending' ? `<br/><span class="badge badge-danger" style="font-size:10px">Cancel Req</span>` : ''}
+                  ${o.isManualOrder ? `<br/><span class="badge" style="font-size:10px">Manual / Test</span>` : ''}
                 </td>
                 <td>
                   <div class="fw-600">${esc(o.customerName || o.shippingAddress?.name || 'Customer')}</div>
@@ -407,7 +409,7 @@ export async function renderOrders(root, { app, params = {} }) {
                 <td class="text-right">
                   <button class="btn btn-sm btn-secondary" data-open-order="${esc(o.id)}">Manage</button>
                 </td>
-              </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No orders found</strong><p>New storefront orders placed in Firestore will appear here in real time.</p></div></td></tr>`}
+              </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No orders found</strong><p>New storefront orders placed in Firestore appear here in real time, or click <strong>Create Order</strong> to add a manual/test order.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -444,8 +446,309 @@ export async function renderOrders(root, { app, params = {} }) {
     app.toast('Orders exported to CSV.', 'success');
   };
 
+  root.querySelector('#ord-create-btn').onclick = () => openCreateOrderModal(app, () => renderOrders(root, { app }));
+
   root.querySelectorAll('[data-open-order]').forEach(btn => {
     btn.onclick = () => openOrderDrawer(btn.dataset.openOrder, app, () => renderOrders(root, { app }));
+  });
+}
+
+function openCreateOrderModal(app, onCreated = () => {}) {
+  const { state, fmtMoney, getCostPrice } = app;
+  const products = state.cache.products;
+  const defaultProd = products[0] || null;
+  const firstSize = (p) => Object.keys(p?.sizeStock || {})[0] || 'M';
+
+  const items = [defaultProd ? {
+    mode: 'catalog',
+    productId: defaultProd.id,
+    title: defaultProd.title || 'Product',
+    colour: defaultProd.colour || 'Standard',
+    category: defaultProd.categoryName || defaultProd.category || '',
+    size: firstSize(defaultProd),
+    sku: defaultProd.sizeSkus?.[firstSize(defaultProd)] || defaultProd.skuPrefix || '',
+    quantity: 1,
+    unitPrice: Number(defaultProd.price || 0)
+  } : {
+    mode: 'custom',
+    productId: '',
+    title: 'Classic Tee – Black',
+    colour: 'Black',
+    category: 'T-shirts',
+    size: 'M',
+    sku: 'XC-TEST-BLK-M',
+    quantity: 1,
+    unitPrice: 799
+  }];
+
+  const store = state.store || {};
+
+  app.openModal({
+    title: 'Create Manual / Test Order',
+    subtitle: 'Saves a real Pending order in Firestore so you can test fulfillment, UPI verification, shipping, invoices & returns.',
+    size: 'xl',
+    body: `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap" class="mb-3">
+        <span class="text-xs text-muted">Starts as <strong>Pending</strong> (and <strong>Awaiting Verification</strong> if UPI) to match Security Rules.</span>
+        <button type="button" class="btn btn-sm btn-secondary" id="co-fill-sample">Fill Sample Customer</button>
+      </div>
+
+      <div class="form-grid-3">
+        <div class="field"><label>Customer Name *</label><input id="co-name" type="text" placeholder="Rahul Nair" /></div>
+        <div class="field"><label>Phone *</label><input id="co-phone" type="tel" placeholder="9876543210" /></div>
+        <div class="field"><label>Email</label><input id="co-email" type="email" placeholder="customer@example.com" /></div>
+        <div class="field col-span-2"><label>Address Line 1 *</label><input id="co-line1" type="text" placeholder="14 MG Road, Near Metro" /></div>
+        <div class="field"><label>City *</label><input id="co-city" type="text" placeholder="Kochi" /></div>
+        <div class="field"><label>State</label><input id="co-state" type="text" placeholder="Kerala" /></div>
+        <div class="field"><label>PIN Code *</label><input id="co-pin" type="text" placeholder="682016" /></div>
+        <div class="field"><label>Customer Notes</label><input id="co-notes" type="text" placeholder="Optional delivery / test note" /></div>
+      </div>
+
+      <div class="panel mb-3">
+        <div class="panel-header">
+          <h3>Order Items</h3>
+          <div class="btn-row">
+            ${products.length ? `<button type="button" class="btn btn-sm btn-secondary" id="co-add-cat">${icon('plus', 13)} Catalog Item</button>` : ''}
+            <button type="button" class="btn btn-sm btn-secondary" id="co-add-custom">${icon('plus', 13)} Custom Item</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div id="co-items" style="display:grid;gap:8px"></div>
+        </div>
+      </div>
+
+      <div class="form-grid-3">
+        <div class="field">
+          <label>Payment Method</label>
+          <select id="co-pay"><option value="COD">Cash on Delivery (COD)</option><option value="UPI">Manual UPI</option></select>
+        </div>
+        <div class="field">
+          <label>UPI UTR / Ref (if UPI)</label>
+          <input id="co-utr" type="text" class="mono" placeholder="412345678901" disabled />
+        </div>
+        <div class="field">
+          <label>Coupon Code (Optional)</label>
+          <input id="co-coupon" type="text" class="mono" style="text-transform:uppercase" placeholder="XCMEN10" />
+        </div>
+        <div class="field">
+          <label>Discount Amount (${esc(app.currency())})</label>
+          <input id="co-disc" type="number" min="0" step="0.01" value="0" />
+        </div>
+        <div class="field">
+          <label>Shipping Fee (${esc(app.currency())})</label>
+          <input id="co-ship" type="number" min="0" step="0.01" value="${Number(store.flatShippingFee ?? 99)}" />
+        </div>
+        <div class="field">
+          <label>Calculated Grand Total</label>
+          <div id="co-total-display" class="fw-700 mono" style="height:38px;display:flex;align-items:center;font-size:17px">${esc(fmtMoney(0))}</div>
+        </div>
+      </div>
+
+      <label class="checkbox-label mt-1">
+        <input type="checkbox" id="co-deduct" ${products.length ? '' : 'disabled'} />
+        <span>Deduct catalog item quantities from inventory atomically (writes <code>ORDER_DEDUCTION</code> log)</span>
+      </label>
+    `,
+    footer: `<button class="btn btn-secondary" id="co-cancel">Cancel</button><button class="btn btn-primary" id="co-submit">Create Order</button>`,
+    onMount: (mb, mf) => {
+      const computeTotals = () => {
+        const subtotal = items.reduce((s, it) => s + Math.max(0, Number(it.quantity || 0)) * Math.max(0, Number(it.unitPrice || 0)), 0);
+        const disc = Math.max(0, Number(mb.querySelector('#co-disc').value || 0));
+        const ship = Math.max(0, Number(mb.querySelector('#co-ship').value || 0));
+        const total = Math.max(0, subtotal - disc + ship);
+        mb.querySelector('#co-total-display').textContent = fmtMoney(total);
+        return { subtotal, discount: disc, shippingFee: ship, total };
+      };
+
+      const renderItems = () => {
+        const box = mb.querySelector('#co-items');
+        if (!items.length) {
+          box.innerHTML = `<p class="text-xs text-muted" style="margin:0">Add at least one item.</p>`;
+          computeTotals();
+          return;
+        }
+        box.innerHTML = items.map((it, i) => {
+          if (it.mode === 'catalog' && products.length) {
+            const p = products.find(x => x.id === it.productId) || products[0];
+            const sizes = Object.keys(p.sizeStock || {});
+            const sizeOpts = sizes.length ? sizes : ['FS'];
+            return `<div style="display:grid;grid-template-columns:2fr 90px 72px 96px auto;gap:8px;align-items:center">
+              <select data-ci-prod="${i}">${products.map(pr => `<option value="${esc(pr.id)}" ${pr.id === p.id ? 'selected' : ''}>${esc(pr.title)} (${esc(pr.colour || 'Std')}) — ${esc(fmtMoney(pr.price || 0))}</option>`).join('')}</select>
+              <select data-ci-size="${i}">${sizeOpts.map(sz => `<option value="${esc(sz)}" ${sz === it.size ? 'selected' : ''}>${esc(sz)} (${p.sizeStock?.[sz] ?? 0})</option>`).join('')}</select>
+              <input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" />
+              <input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" />
+              <button type="button" class="icon-btn sm text-danger" data-ci-del="${i}" title="Remove">×</button>
+            </div>`;
+          }
+          return `<div style="display:grid;grid-template-columns:1.6fr 90px 72px 72px 96px auto;gap:8px;align-items:center">
+            <input type="text" data-ci-title="${i}" value="${esc(it.title)}" placeholder="Item title" />
+            <input type="text" data-ci-colour="${i}" value="${esc(it.colour)}" placeholder="Colour" />
+            <input type="text" data-ci-size-txt="${i}" value="${esc(it.size)}" placeholder="Size" />
+            <input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" />
+            <input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" />
+            <button type="button" class="icon-btn sm text-danger" data-ci-del="${i}" title="Remove">×</button>
+          </div>`;
+        }).join('');
+
+        box.querySelectorAll('[data-ci-prod]').forEach(el => el.onchange = () => {
+          const idx = Number(el.dataset.ciProd);
+          const p = products.find(x => x.id === el.value);
+          const sz = firstSize(p);
+          items[idx] = {
+            ...items[idx], productId: p.id, title: p.title, colour: p.colour || 'Standard',
+            category: p.categoryName || p.category || '', size: sz,
+            sku: p.sizeSkus?.[sz] || p.skuPrefix || '', unitPrice: Number(p.price || 0)
+          };
+          renderItems();
+        });
+        box.querySelectorAll('[data-ci-size]').forEach(el => el.onchange = () => {
+          const idx = Number(el.dataset.ciSize);
+          const p = products.find(x => x.id === items[idx].productId);
+          items[idx].size = el.value;
+          items[idx].sku = p?.sizeSkus?.[el.value] || p?.skuPrefix || '';
+        });
+        box.querySelectorAll('[data-ci-title]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciTitle)].title = el.value; });
+        box.querySelectorAll('[data-ci-colour]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciColour)].colour = el.value; });
+        box.querySelectorAll('[data-ci-size-txt]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciSizeTxt)].size = el.value.toUpperCase(); });
+        box.querySelectorAll('[data-ci-qty]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciQty)].quantity = Math.max(1, Math.floor(Number(el.value || 1))); computeTotals(); });
+        box.querySelectorAll('[data-ci-price]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciPrice)].unitPrice = Math.max(0, Number(el.value || 0)); computeTotals(); });
+        box.querySelectorAll('[data-ci-del]').forEach(el => el.onclick = () => { items.splice(Number(el.dataset.ciDel), 1); renderItems(); });
+        computeTotals();
+      };
+
+      renderItems();
+
+      mb.querySelector('#co-add-cat')?.addEventListener('click', () => {
+        const p = products[0];
+        const sz = firstSize(p);
+        items.push({
+          mode: 'catalog', productId: p.id, title: p.title, colour: p.colour || 'Standard',
+          category: p.categoryName || p.category || '', size: sz,
+          sku: p.sizeSkus?.[sz] || p.skuPrefix || '', quantity: 1, unitPrice: Number(p.price || 0)
+        });
+        renderItems();
+      });
+      mb.querySelector('#co-add-custom').onclick = () => {
+        items.push({ mode: 'custom', productId: '', title: 'Custom Item', colour: 'Black', category: 'T-shirts', size: 'L', sku: 'XC-MANUAL', quantity: 1, unitPrice: 999 });
+        renderItems();
+      };
+      mb.querySelector('#co-disc').oninput = computeTotals;
+      mb.querySelector('#co-ship').oninput = computeTotals;
+      mb.querySelector('#co-pay').onchange = (e) => {
+        const isUpi = e.target.value === 'UPI';
+        const utr = mb.querySelector('#co-utr');
+        utr.disabled = !isUpi;
+        if (isUpi && !utr.value) utr.value = `TEST${Date.now().toString().slice(-8)}`;
+      };
+      mb.querySelector('#co-fill-sample').onclick = () => {
+        mb.querySelector('#co-name').value = 'Test Customer';
+        mb.querySelector('#co-phone').value = '9876543210';
+        mb.querySelector('#co-email').value = 'test@xcmen.in';
+        mb.querySelector('#co-line1').value = '24 Residency Road, Test Suite';
+        mb.querySelector('#co-city').value = 'Kochi';
+        mb.querySelector('#co-state').value = 'Kerala';
+        mb.querySelector('#co-pin').value = '682016';
+        mb.querySelector('#co-notes').value = 'Created from Admin Console for end-to-end testing';
+      };
+
+      mf.querySelector('#co-cancel').onclick = app.closeModal;
+      mf.querySelector('#co-submit').onclick = async () => {
+        const customerName = mb.querySelector('#co-name').value.trim();
+        const customerPhone = mb.querySelector('#co-phone').value.trim();
+        const customerEmail = mb.querySelector('#co-email').value.trim();
+        const line1 = mb.querySelector('#co-line1').value.trim();
+        const city = mb.querySelector('#co-city').value.trim();
+        const stateName = mb.querySelector('#co-state').value.trim();
+        const pincode = mb.querySelector('#co-pin').value.trim();
+        if (!customerName || !customerPhone || !line1 || !city || !pincode) {
+          return app.toast('Fill required customer & address fields (Name, Phone, Address, City, PIN).', 'warning');
+        }
+        if (!items.length) return app.toast('Add at least one order item.', 'warning');
+
+        const paymentMethod = mb.querySelector('#co-pay').value;
+        const utr = paymentMethod === 'UPI' ? mb.querySelector('#co-utr').value.trim() : '';
+        const couponCode = mb.querySelector('#co-coupon').value.trim().toUpperCase();
+        const deductStock = mb.querySelector('#co-deduct').checked;
+        const { subtotal, discount, shippingFee, total } = computeTotals();
+        const orderNumber = generateOrderId();
+        const nowIso = new Date().toISOString();
+
+        const orderItems = items.map(it => ({
+          productId: it.productId || '',
+          title: it.title.trim() || 'Item',
+          productTitle: it.title.trim() || 'Item',
+          colour: it.colour.trim() || 'Standard',
+          category: it.category || '',
+          size: (it.size || 'FS').trim().toUpperCase(),
+          sku: it.sku || '',
+          quantity: Math.max(1, Math.floor(Number(it.quantity || 1))),
+          cancelledQty: 0,
+          unitPrice: Math.max(0, Number(it.unitPrice || 0)),
+          price: Math.max(0, Number(it.unitPrice || 0)),
+          costPrice: it.productId ? getCostPrice(it.productId) : 0
+        }));
+
+        const btn = mf.querySelector('#co-submit');
+        btn.disabled = true;
+        btn.textContent = 'Creating…';
+
+        try {
+          if (deductStock) {
+            for (const it of orderItems) {
+              if (it.productId && it.size) {
+                await adjustProductSizeStock({
+                  productId: it.productId, size: it.size, delta: -it.quantity,
+                  movementType: 'ORDER_DEDUCTION',
+                  reason: `Manual/test order ${orderNumber}`,
+                  relatedRef: orderNumber, adminProfile: state.admin
+                });
+              }
+            }
+          }
+
+          const ref = await addDoc(collection(db, COLLECTIONS.orders), {
+            orderNumber,
+            userId: state.admin.uid,
+            customerName,
+            customerPhone,
+            customerEmail,
+            shippingAddress: { name: customerName, phone: customerPhone, line1, city, state: stateName, pincode },
+            items: orderItems,
+            subtotal,
+            discount,
+            couponCode,
+            shippingFee,
+            total,
+            originalTotal: total,
+            refundedAmount: 0,
+            paymentMethod,
+            paymentStatus: paymentMethod === 'UPI' ? 'Awaiting Verification' : 'Pending',
+            paymentVerified: false,
+            utr,
+            status: 'Pending',
+            stockRestored: false,
+            isManualOrder: true,
+            adminNotes: mb.querySelector('#co-notes').value.trim(),
+            createdBy: state.admin.email,
+            statusHistory: [{ status: 'Pending', at: nowIso, by: state.admin.email, note: `Manual/test order created (${paymentMethod})` }],
+            createdAt: serverTimestamp(),
+            createdAtMs: Date.now(),
+            updatedAt: serverTimestamp()
+          });
+
+          await app.log('ORDER_CREATED_MANUAL', 'order', ref.id, `Created manual/test order #${orderNumber} for ${customerName} (${fmtMoney(total)})`, null, { orderNumber, total, paymentMethod });
+          await app.refresh(['orders', 'products', 'inventoryLogs']);
+          app.closeModal();
+          app.toast(`Order #${orderNumber} created!`, 'success');
+          onCreated();
+        } catch (err) {
+          app.toast(friendlyFirebaseError(err), 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Create Order';
+        }
+      };
+    }
   });
 }
 

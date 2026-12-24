@@ -187,12 +187,13 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
         hasPermission('orders') || hasPermission('payments') || hasPermission('support');
-      allow create: if isSignedIn() &&
+      allow create: if (isSignedIn() &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'Pending' &&
         request.resource.data.paymentStatus in ['Pending', 'Awaiting Verification'] &&
         request.resource.data.paymentVerified != true &&
-        validNonNegativeNumber(request.resource.data.total);
+        validNonNegativeNumber(request.resource.data.total)) ||
+        hasPermission('orders');
       allow update: if (
         // Authorized admin operational updates
         hasPermission('orders') || hasPermission('payments') || hasPermission('shipping')
