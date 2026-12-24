@@ -155,6 +155,7 @@ export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
       </div>
     `,
     footer: `
+      <button type="button" class="btn btn-secondary" id="pd-stock">${icon('layers', 14)} Manage Size Stock</button>
       <button type="button" class="btn btn-secondary" id="pd-dup">${icon('copy', 14)} Duplicate Product</button>
       <button type="button" class="btn btn-primary" id="pd-edit">${icon('edit', 14)} Edit Product</button>
     `,
@@ -169,6 +170,9 @@ export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
       body.querySelector('#pd-print-labels')?.addEventListener('click', () => {
         triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${skuItems.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
       });
+      footer.querySelector('#pd-stock').onclick = () => {
+        openProductInventoryDrawer(p.id, app, onChanged);
+      };
       footer.querySelector('#pd-edit').onclick = () => {
         app.closeDrawer();
         openProductModal(p, app, onChanged);
@@ -181,6 +185,125 @@ export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
           sizeStock: Object.fromEntries(sortSizes(Object.keys(p.sizeStock || { S: 0, M: 0, L: 0, XL: 0 })).map(k => [k, 0])),
           sizeSkus: {}, sizeBarcodes: {}
         }, app, onChanged, { isDuplicate: true, presetCost: cost || '' });
+      };
+    }
+  });
+}
+
+// ---------- Shared Stock Adjust Modal & Size Stock Drawer ----------
+export function openStockAdjustModal(productId, size, app, onChanged = () => {}, afterCommit = null) {
+  const { state } = app;
+  const p = state.cache.products.find(x => x.id === productId);
+  if (!p) return;
+  const r = buildSkuRows([p], app.getCostPrice).find(x => x.size === size);
+  if (!r) return;
+  const draftKey = `adjust:${productId}:${size}`;
+  let draftCtl = null;
+  app.openModal({
+    title: `Adjust Stock — ${r.productTitle} (${r.colour} / ${size})`,
+    subtitle: `Current stock: ${r.qty} units · SKU: ${r.sku}`,
+    body: `
+      <div id="ad-draft-slot"></div>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+      <div class="form-grid">
+        <div class="field"><label>Movement Type</label><select id="ad-type"><option value="MANUAL_IN">Stock IN (+)</option><option value="MANUAL_OUT">Stock OUT (−)</option><option value="STOCK_CORRECTION">Set Exact Count (Correction)</option></select></div>
+        <div class="field"><label>Quantity</label><input id="ad-qty" type="number" min="0" value="1" /></div>
+        <div class="field"><label>Reorder Alert Level</label><input id="ad-reorder" type="number" min="0" value="${r.reorder}" /></div>
+        <div class="field"><label>Related Ref (optional)</label><input id="ad-ref" type="text" placeholder="Invoice / PO / Audit ID" /></div>
+        <div class="field col-span-2"><label>Mandatory Reason *</label><input id="ad-reason" type="text" placeholder="e.g. Received showroom transfer / Physical count correction" /></div>
+      </div>
+    `,
+    footer: `<button type="button" class="btn btn-secondary" id="ad-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="ad-no">Cancel</button><button class="btn btn-primary" id="ad-yes">Commit Adjustment</button>`,
+    onMount: (mb, mf) => {
+      draftCtl = app.attachFormDraft(mb, {
+        key: draftKey, bannerHost: mb.querySelector('#ad-draft-slot'), saveBtn: mf.querySelector('#ad-draft'),
+        getData: () => ({ type: mb.querySelector('#ad-type').value, qty: mb.querySelector('#ad-qty').value, reorder: mb.querySelector('#ad-reorder').value, ref: mb.querySelector('#ad-ref').value, reason: mb.querySelector('#ad-reason').value }),
+        applyData: (d) => { mb.querySelector('#ad-type').value = d.type || 'MANUAL_IN'; mb.querySelector('#ad-qty').value = d.qty ?? 1; mb.querySelector('#ad-reorder').value = d.reorder ?? r.reorder; mb.querySelector('#ad-ref').value = d.ref || ''; mb.querySelector('#ad-reason').value = d.reason || ''; }
+      });
+      mf.querySelector('#ad-no').onclick = app.closeModal;
+      mf.querySelector('#ad-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+        const type = mb.querySelector('#ad-type').value;
+        const qty = Math.max(0, Math.floor(Number(mb.querySelector('#ad-qty').value || 0)));
+        const reorder = Math.max(0, Math.floor(Number(mb.querySelector('#ad-reorder').value || 0)));
+        const reason = mb.querySelector('#ad-reason').value.trim();
+        const relatedRef = mb.querySelector('#ad-ref').value.trim();
+        if (!reason) return app.toast('Reason is mandatory for stock adjustments.', 'warning');
+        try {
+          const res = await adjustProductSizeStock({
+            productId, size,
+            delta: type === 'MANUAL_IN' ? qty : (type === 'MANUAL_OUT' ? -qty : 0),
+            setAbsolute: type === 'STOCK_CORRECTION' ? qty : null,
+            movementType: type, reason, relatedRef, newReorderLevel: reorder,
+            adminProfile: state.admin
+          });
+          draftCtl?.clear();
+          await app.log('STOCK_ADJUSTED', 'product', productId, `${size}: ${res.previousStock} → ${res.newStock} (${type}: ${reason})`);
+          await app.refresh(['products', 'inventoryLogs']);
+          app.closeModal();
+          app.toast(`Stock updated: ${res.previousStock} → ${res.newStock}`, 'success');
+          await onChanged();
+          if (afterCommit) afterCommit();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Committing…');
+    },
+    onClose: () => draftCtl?.destroy()
+  });
+}
+
+export function openProductInventoryDrawer(productId, app, onChanged = () => {}) {
+  const { state, fmtMoney, getCostPrice } = app;
+  const p = state.cache.products.find(x => x.id === productId);
+  if (!p) return;
+  const pRows = buildSkuRows([p], getCostPrice);
+  const totalUnits = pRows.reduce((s, r) => s + r.qty, 0);
+  const totalVal = pRows.reduce((s, r) => s + r.stockValue, 0);
+  const sc = (p.styleCode || 'UNASSIGNED').toUpperCase();
+
+  app.openDrawer({
+    title: `Size Stock — ${p.title || 'Product'}`,
+    subtitle: `${sc} · ${p.colour || 'Standard'} · ${fmtNum(totalUnits)} unit(s) · Value: ${fmtMoney(totalVal)}`,
+    size: 'lg',
+    body: `
+      <div class="kv-grid mb-4">
+        <div><span>Style Code</span><span class="style-code-badge">${esc(sc)}</span></div>
+        <div><span>Colour</span><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</div>
+        <div><span>Total Stock</span><strong>${fmtNum(totalUnits)} unit(s)</strong></div>
+        <div><span>Inventory Value</span><strong class="tabular">${esc(fmtMoney(totalVal))}</strong></div>
+      </div>
+      <div class="panel">
+        <div class="panel-header"><h3>Sizes (XS → 3XL)</h3><span class="text-xs text-muted">Click Adjust to record an audited stock movement</span></div>
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th>Style Code</th><th>Size</th><th>SKU</th><th class="num">Stock</th><th class="num">Reorder</th><th class="num">Cost</th><th class="num">Value</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${pRows.length ? pRows.map(r => `
+                <tr>
+                  <td><span class="style-code-badge">${esc(r.styleCode)}</span></td>
+                  <td><span class="size-pill ${r.qty <= 0 ? 'out' : (r.qty <= r.reorder ? 'low' : 'ok')}">${esc(r.size)}</span></td>
+                  <td class="mono text-xs">${esc(r.sku)}</td>
+                  <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
+                  <td class="num text-muted">${r.reorder}</td>
+                  <td class="num text-sm">${esc(fmtMoney(r.cost))}</td>
+                  <td class="num fw-600">${esc(fmtMoney(r.stockValue))}</td>
+                  <td class="text-right"><button type="button" class="btn btn-sm btn-secondary" data-inv-adj="${esc(r.size)}">Adjust</button></td>
+                </tr>`).join('') : `<tr><td colspan="8" class="text-center text-muted" style="padding:14px">No sizes configured.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn-secondary" id="invd-details">${icon('eye', 14)} Product Details</button>
+      <button type="button" class="btn btn-primary" id="invd-edit">${icon('edit', 14)} Edit Product</button>
+    `,
+    onMount: (body, footer) => {
+      body.querySelectorAll('[data-inv-adj]').forEach(btn => {
+        btn.onclick = () => openStockAdjustModal(p.id, btn.dataset.invAdj, app, onChanged, () => openProductInventoryDrawer(p.id, app, onChanged));
+      });
+      footer.querySelector('#invd-details').onclick = () => openProductDetailsDrawer(p.id, app, onChanged);
+      footer.querySelector('#invd-edit').onclick = () => {
+        app.closeDrawer();
+        openProductModal(p, app, onChanged);
       };
     }
   });
@@ -1337,119 +1460,6 @@ export async function renderInventory(root, { app }) {
     return !q || [sc, l.productTitle, l.sku, l.reason, l.movementType, l.adminEmail].join(' ').toLowerCase().includes(q);
   });
 
-  const openAdjustModal = (productId, size, afterCommit = null) => {
-    const r = rows.find(x => x.productId === productId && x.size === size);
-    if (!r) return;
-    const draftKey = `adjust:${productId}:${size}`;
-    let draftCtl = null;
-    app.openModal({
-      title: `Adjust Stock — ${r.productTitle} (${r.colour} / ${size})`,
-      subtitle: `Current stock: ${r.qty} units · SKU: ${r.sku}`,
-      body: `
-        <div id="ad-draft-slot"></div>
-        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
-        <div class="form-grid">
-          <div class="field"><label>Movement Type</label><select id="ad-type"><option value="MANUAL_IN">Stock IN (+)</option><option value="MANUAL_OUT">Stock OUT (−)</option><option value="STOCK_CORRECTION">Set Exact Count (Correction)</option></select></div>
-          <div class="field"><label>Quantity</label><input id="ad-qty" type="number" min="0" value="1" /></div>
-          <div class="field"><label>Reorder Alert Level</label><input id="ad-reorder" type="number" min="0" value="${r.reorder}" /></div>
-          <div class="field"><label>Related Ref (optional)</label><input id="ad-ref" type="text" placeholder="Invoice / PO / Audit ID" /></div>
-          <div class="field col-span-2"><label>Mandatory Reason *</label><input id="ad-reason" type="text" placeholder="e.g. Received showroom transfer / Physical count correction" /></div>
-        </div>
-      `,
-      footer: `<button type="button" class="btn btn-secondary" id="ad-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="ad-no">Cancel</button><button class="btn btn-primary" id="ad-yes">Commit Adjustment</button>`,
-      onMount: (mb, mf) => {
-        draftCtl = app.attachFormDraft(mb, {
-          key: draftKey, bannerHost: mb.querySelector('#ad-draft-slot'), saveBtn: mf.querySelector('#ad-draft'),
-          getData: () => ({ type: mb.querySelector('#ad-type').value, qty: mb.querySelector('#ad-qty').value, reorder: mb.querySelector('#ad-reorder').value, ref: mb.querySelector('#ad-ref').value, reason: mb.querySelector('#ad-reason').value }),
-          applyData: (d) => { mb.querySelector('#ad-type').value = d.type || 'MANUAL_IN'; mb.querySelector('#ad-qty').value = d.qty ?? 1; mb.querySelector('#ad-reorder').value = d.reorder ?? r.reorder; mb.querySelector('#ad-ref').value = d.ref || ''; mb.querySelector('#ad-reason').value = d.reason || ''; }
-        });
-        mf.querySelector('#ad-no').onclick = app.closeModal;
-        mf.querySelector('#ad-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
-          const type = mb.querySelector('#ad-type').value;
-          const qty = Math.max(0, Math.floor(Number(mb.querySelector('#ad-qty').value || 0)));
-          const reorder = Math.max(0, Math.floor(Number(mb.querySelector('#ad-reorder').value || 0)));
-          const reason = mb.querySelector('#ad-reason').value.trim();
-          const relatedRef = mb.querySelector('#ad-ref').value.trim();
-          if (!reason) return app.toast('Reason is mandatory for stock adjustments.', 'warning');
-          try {
-            const res = await adjustProductSizeStock({
-              productId, size,
-              delta: type === 'MANUAL_IN' ? qty : (type === 'MANUAL_OUT' ? -qty : 0),
-              setAbsolute: type === 'STOCK_CORRECTION' ? qty : null,
-              movementType: type, reason, relatedRef, newReorderLevel: reorder,
-              adminProfile: state.admin
-            });
-            draftCtl?.clear();
-            await app.log('STOCK_ADJUSTED', 'product', productId, `${size}: ${res.previousStock} → ${res.newStock} (${type}: ${reason})`);
-            await app.refresh(['products', 'inventoryLogs']);
-            app.closeModal(); app.toast(`Stock updated: ${res.previousStock} → ${res.newStock}`, 'success');
-            await renderInventory(root, { app });
-            if (afterCommit) afterCommit();
-          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        }, 'Committing…');
-      },
-      onClose: () => draftCtl?.destroy()
-    });
-  };
-
-  const openProductInventoryDrawer = (productId) => {
-    const p = state.cache.products.find(x => x.id === productId);
-    if (!p) return;
-    const pRows = buildSkuRows([p], getCostPrice);
-    const totalUnits = pRows.reduce((s, r) => s + r.qty, 0);
-    const totalVal = pRows.reduce((s, r) => s + r.stockValue, 0);
-    const sc = (p.styleCode || 'UNASSIGNED').toUpperCase();
-
-    app.openDrawer({
-      title: `Size Stock — ${p.title || 'Product'}`,
-      subtitle: `${sc} · ${p.colour || 'Standard'} · ${fmtNum(totalUnits)} unit(s) · Value: ${fmtMoney(totalVal)}`,
-      size: 'lg',
-      body: `
-        <div class="kv-grid mb-4">
-          <div><span>Style Code</span><span class="style-code-badge">${esc(sc)}</span></div>
-          <div><span>Colour</span><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</div>
-          <div><span>Total Stock</span><strong>${fmtNum(totalUnits)} unit(s)</strong></div>
-          <div><span>Inventory Value</span><strong class="tabular">${esc(fmtMoney(totalVal))}</strong></div>
-        </div>
-        <div class="panel">
-          <div class="panel-header"><h3>Sizes (XS → 3XL)</h3><span class="text-xs text-muted">Click Adjust to record an audited stock movement</span></div>
-          <div class="table-wrap">
-            <table class="data-table compact">
-              <thead><tr><th>Style Code</th><th>Size</th><th>SKU</th><th class="num">Stock</th><th class="num">Reorder</th><th class="num">Cost</th><th class="num">Value</th><th class="text-right">Action</th></tr></thead>
-              <tbody>
-                ${pRows.length ? pRows.map(r => `
-                  <tr>
-                    <td><span class="style-code-badge">${esc(r.styleCode)}</span></td>
-                    <td><span class="size-pill ${r.qty <= 0 ? 'out' : (r.qty <= r.reorder ? 'low' : 'ok')}">${esc(r.size)}</span></td>
-                    <td class="mono text-xs">${esc(r.sku)}</td>
-                    <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
-                    <td class="num text-muted">${r.reorder}</td>
-                    <td class="num text-sm">${esc(fmtMoney(r.cost))}</td>
-                    <td class="num fw-600">${esc(fmtMoney(r.stockValue))}</td>
-                    <td class="text-right"><button type="button" class="btn btn-sm btn-secondary" data-inv-adj="${esc(r.size)}">Adjust</button></td>
-                  </tr>`).join('') : `<tr><td colspan="8" class="text-center text-muted" style="padding:14px">No sizes configured.</td></tr>`}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      `,
-      footer: `
-        <button type="button" class="btn btn-secondary" id="invd-details">${icon('eye', 14)} Product Details</button>
-        <button type="button" class="btn btn-primary" id="invd-edit">${icon('edit', 14)} Edit Product</button>
-      `,
-      onMount: (body, footer) => {
-        body.querySelectorAll('[data-inv-adj]').forEach(btn => {
-          btn.onclick = () => openAdjustModal(p.id, btn.dataset.invAdj, () => openProductInventoryDrawer(p.id));
-        });
-        footer.querySelector('#invd-details').onclick = () => openProductDetailsDrawer(p.id, app, () => renderInventory(root, { app }));
-        footer.querySelector('#invd-edit').onclick = () => {
-          app.closeDrawer();
-          openProductModal(p, app, () => renderInventory(root, { app }));
-        };
-      }
-    });
-  };
-
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta"><h2>Inventory &amp; Stock Logs</h2><p>Compact 1-row-per-product Stock Ledger — click a product row to manage size-level stock (XS → 3XL). Every change writes an immutable <code>inventory_logs</code> entry.</p></div>
@@ -1556,21 +1566,21 @@ export async function renderInventory(root, { app }) {
   root.querySelectorAll('[data-iview]').forEach(el => el.onclick = () => openProductDetailsDrawer(el.dataset.iview, app, () => renderInventory(root, { app })));
   root.querySelectorAll('[data-invrow]').forEach(tr => tr.onclick = (e) => {
     if (e.target.closest('.kebab-btn') || e.target.closest('.kebab-menu') || e.target.closest('button')) return;
-    openProductInventoryDrawer(tr.dataset.invrow);
+    openProductInventoryDrawer(tr.dataset.invrow, app, () => renderInventory(root, { app }));
   });
 
   app.bindKebabMenus(root, (key) => {
     if (key.startsWith('invp:')) {
       const productId = key.replace('invp:', '');
       return [
-        { label: 'Manage Size Stock', icon: 'edit', onClick: () => openProductInventoryDrawer(productId) },
+        { label: 'Manage Size Stock', icon: 'layers', onClick: () => openProductInventoryDrawer(productId, app, () => renderInventory(root, { app })) },
         { label: 'View Product Details', icon: 'eye', onClick: () => openProductDetailsDrawer(productId, app, () => renderInventory(root, { app })) }
       ];
     }
     const [productId, size] = key.replace('inv:', '').split('::');
     return [
-      { label: `Adjust Stock (${size})`, icon: 'edit', onClick: () => openAdjustModal(productId, size) },
-      { label: 'Manage All Sizes', icon: 'layers', onClick: () => openProductInventoryDrawer(productId) },
+      { label: `Adjust Stock (${size})`, icon: 'edit', onClick: () => openStockAdjustModal(productId, size, app, () => renderInventory(root, { app })) },
+      { label: 'Manage All Sizes', icon: 'layers', onClick: () => openProductInventoryDrawer(productId, app, () => renderInventory(root, { app })) },
       { label: 'View Product Details', icon: 'eye', onClick: () => openProductDetailsDrawer(productId, app, () => renderInventory(root, { app })) }
     ];
   });

@@ -169,16 +169,27 @@ export function setSyncStatus(mode = 'live', label = 'Live') {
 }
 
 // ---------- UI Primitives: Toast, Modal, Confirm, Drawer ----------
-export function toast(message, type = 'info', duration = 3600) {
+export function toast(message, type = 'info', duration = 4000) {
   const container = document.getElementById('toast-container');
   if (!container) return;
+  const displayMs = duration === 0 ? 0 : Math.max(4000, Number(duration) || 4000);
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   el.innerHTML = `<span class="toast-msg">${esc(message)}</span><button type="button" class="toast-close" aria-label="Close notification">×</button>`;
-  const close = () => el.remove();
+  let closing = false;
+  let timer = null;
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    if (timer) clearTimeout(timer);
+    el.classList.add('toast-exit');
+    const removeEl = () => el.remove();
+    el.addEventListener('animationend', removeEl, { once: true });
+    setTimeout(removeEl, 320);
+  };
   el.querySelector('button').onclick = close;
   container.appendChild(el);
-  if (duration > 0) setTimeout(close, duration);
+  if (displayMs > 0) timer = setTimeout(close, displayMs);
 }
 
 let modalCleanup = null;

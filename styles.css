@@ -720,7 +720,10 @@ table.data-table.compact { min-width: 0; }
   background: var(--ink); color: #fff; box-shadow: var(--shadow-lg);
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   max-width: 100%;
-  animation: toastIn 0.2s var(--ease);
+  animation: toastSlideUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.toast.toast-exit {
+  animation: toastSlideDown 0.24s cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 .toast-msg { min-width: 0; word-break: break-word; }
 .toast-close {
@@ -733,7 +736,14 @@ table.data-table.compact { min-width: 0; }
 .toast.success { background: #14532d; }
 .toast.error { background: #991b1b; }
 .toast.warning { background: #78350f; }
-@keyframes toastIn { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes toastSlideUp {
+  from { transform: translateY(28px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes toastSlideDown {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(28px); opacity: 0; }
+}
 
 /* ---------- Specialized Module UI ---------- */
 .image-list-editor { display: grid; gap: 8px; }
