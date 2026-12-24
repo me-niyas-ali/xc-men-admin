@@ -480,7 +480,7 @@ export async function navigate(routeId, params = {}) {
 }
 
 // ---------- Printable Document Engine (Dynamic Store Branding & Currency) ----------
-export function printDocument(type, data) {
+function buildPrintDocHtml(type, data) {
   const s = state.store || DEFAULT_STORE_SETTINGS;
   const brand = storeName();
   const sym = currency();
@@ -502,7 +502,7 @@ export function printDocument(type, data) {
   if (type === 'Order Invoice' || type === 'Customer Receipt') {
     const items = data.items || [];
     const addr = data.shippingAddress || {};
-    const html = `<div class="print-doc ${type === 'Customer Receipt' ? 'receipt' : ''}">
+    return `<div class="print-doc ${type === 'Customer Receipt' ? 'receipt' : ''}">
       ${headerHtml}
       <div style="display:flex;justify-content:space-between;gap:16px;margin-bottom:14px;flex-wrap:wrap">
         <div>
@@ -545,14 +545,14 @@ export function printDocument(type, data) {
         ${esc(s.invoiceFooter || `Thank you for shopping with ${brand}.`)}
       </div>
     </div>`;
-    triggerPrintHtml(html);
-    return;
   }
 
   if (type === 'Packing Slip') {
     const items = data.items || [];
     const addr = data.shippingAddress || {};
-    const html = `<div class="print-doc">
+    const sh = data.shipment || {};
+    const isLocal = String(sh.courier || '').trim().toLowerCase() === 'local delivery';
+    return `<div class="print-doc">
       ${headerHtml}
       <div style="margin-bottom:14px">
         <strong>Ship To:</strong> ${esc(data.customerName || addr.name || '')} — ${esc(data.customerPhone || addr.phone || '')}<br/>
@@ -572,43 +572,50 @@ export function printDocument(type, data) {
             </tr>`).join('')}
         </tbody>
       </table>
-      ${data.shipment?.courier ? `<div style="margin-top:12px"><strong>Courier:</strong> ${esc(data.shipment.courier)} | <strong>AWB:</strong> ${esc(data.shipment.trackingNumber || '—')}</div>` : ''}
+      ${sh.courier ? `<div style="margin-top:12px"><strong>Courier:</strong> ${esc(sh.courier)}${isLocal ? (sh.riderNote ? ` | <strong>Rider:</strong> ${esc(sh.riderNote)}` : '') : ` | <strong>AWB:</strong> ${esc(sh.trackingNumber || '—')}`}</div>` : ''}
       <div style="margin-top:20px;text-align:center">${renderCode128Svg(data.orderNumber || data.id, 38)}</div>
     </div>`;
-    triggerPrintHtml(html);
-    return;
   }
 
   if (type === 'Shipping Label') {
     const addr = data.shippingAddress || {};
-    const html = `<div class="print-doc" style="max-width:440px;border:2px solid #141619">
+    const sh = data.shipment || {};
+    const isLocal = String(sh.courier || '').trim().toLowerCase() === 'local delivery';
+    const isUnpaidCod = String(data.paymentMethod || 'COD').toUpperCase() === 'COD'
+      && !data.paymentVerified
+      && !['paid', 'collected'].includes(String(data.paymentStatus || '').toLowerCase());
+    const codAmount = (sh.codAmount !== undefined && sh.codAmount !== '' && sh.codAmount !== null)
+      ? Number(sh.codAmount)
+      : Number(data.total || 0);
+    const payLabel = isUnpaidCod ? `COD: ${money(codAmount, sym)}` : 'PREPAID';
+    const barcodeValue = (!isLocal && sh.trackingNumber) ? sh.trackingNumber : (data.orderNumber || data.id);
+    return `<div class="print-doc" style="max-width:440px;border:2px solid #141619">
       <div style="display:flex;justify-content:space-between;border-bottom:2px solid #141619;padding-bottom:10px;margin-bottom:12px">
         <strong style="font-size:18px;letter-spacing:0.1em">${esc(brand)}</strong>
-        <strong style="font-size:14px">${esc(data.paymentMethod || 'COD') === 'COD' ? `COD: ${money(data.total || 0, sym)}` : 'PREPAID'}</strong>
+        <strong style="font-size:14px">${esc(payLabel)}</strong>
       </div>
       <div style="font-size:14px;margin-bottom:14px">
         <div style="font-size:10px;text-transform:uppercase;color:#666">Deliver To</div>
         <strong>${esc(data.customerName || addr.name || '')}</strong><br/>
         ${esc(addr.line1 || '')}${addr.line2 ? `<br/>${esc(addr.line2)}` : ''}<br/>
-        ${esc(addr.city || '')}, ${esc(addr.state || '')} — <strong>${esc(addr.pincode || '')}</strong><br/>
+        ${esc(addr.city || '')}${addr.state ? `, ${esc(addr.state)}` : ''} — <strong>${esc(addr.pincode || '')}</strong><br/>
         Phone: ${esc(data.customerPhone || addr.phone || '')}
       </div>
+      ${isLocal && sh.riderNote ? `<div style="font-size:11.5px;margin-bottom:10px;padding:6px 8px;border:1px solid #ccc;background:#f7f7f5"><strong>Rider / Contact:</strong> ${esc(sh.riderNote)}</div>` : ''}
       <div style="text-align:center;padding:10px 0;border-top:1px dashed #999;border-bottom:1px dashed #999">
-        ${renderCode128Svg(data.shipment?.trackingNumber || data.orderNumber || data.id, 50)}
+        ${renderCode128Svg(barcodeValue, 50)}
       </div>
       <div style="margin-top:10px;font-size:11px;display:flex;justify-content:space-between">
         <span>Order: ${esc(data.orderNumber || data.id)}</span>
-        <span>${esc(data.shipment?.courier || 'Standard Shipping')}</span>
+        <span>${esc(sh.courier || 'Standard Shipping')}</span>
       </div>
       ${s.address ? `<div style="margin-top:8px;font-size:10.5px;color:#555">Return: ${esc(s.address)}</div>` : ''}
     </div>`;
-    triggerPrintHtml(html);
-    return;
   }
 
   if (type === 'Purchase Order') {
     const items = data.items || [];
-    const html = `<div class="print-doc">
+    return `<div class="print-doc">
       ${headerHtml}
       <div style="margin-bottom:14px">
         <strong>Supplier:</strong> ${esc(data.supplierName || '')}<br/>
@@ -632,8 +639,20 @@ export function printDocument(type, data) {
       </div>
       ${data.notes ? `<div style="margin-top:14px"><strong>Notes:</strong> ${esc(data.notes)}</div>` : ''}
     </div>`;
-    triggerPrintHtml(html);
   }
+  return '';
+}
+
+export function printDocument(type, data) {
+  const html = buildPrintDocHtml(type, data);
+  if (html) triggerPrintHtml(html);
+}
+
+export function printDocumentsBatch(type, list = []) {
+  const pages = (list || []).map(item => buildPrintDocHtml(type, item)).filter(Boolean);
+  if (!pages.length) return toast('No printable documents selected.', 'warning');
+  const html = pages.map(p => `<div class="print-page-break">${p}</div>`).join('');
+  triggerPrintHtml(html);
 }
 
 // ---------- Command Palette ----------
@@ -692,8 +711,9 @@ function renderCommandResults(q) {
 }
 
 // ---------- WhatsApp Link using Dynamic Store Name ----------
-export function buildWhatsAppUrl(phone, templateKey, vars = {}) {
+export function buildWhatsAppUrl(phone, templateKey, vars = {}, fallbackTpl = '') {
   const tpl = state.store?.whatsappTemplates?.[templateKey] ||
+    fallbackTpl ||
     'Hi {{customerName}}, reaching out from {{storeName}}.';
   const msg = renderTemplate(tpl, { storeName: storeName(), ...vars });
   const digits = String(phone || '').replace(/\D/g, '');
@@ -1000,6 +1020,7 @@ export const appCtx = {
   openDrawer,
   closeDrawer,
   printDocument,
+  printDocumentsBatch,
   buildWhatsAppUrl,
   setBtnLoading,
   withBtnLoading,

@@ -8,9 +8,10 @@ import {
   adjustProductSizeStock, toDate, friendlyFirebaseError
 } from './firebase.js';
 import {
-  esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
+  esc, icon, fmtNum, fmtDate, fmtRelativeAge, toInputDate, badgeClassForStatus,
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
-  computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId, sortSizes
+  computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId, sortSizes,
+  COURIER_OPTIONS, isLocalDelivery
 } from './utils.js';
 
 // Shared helper to check if an order is inside the active date range
@@ -322,22 +323,592 @@ export async function renderDashboard(root, { app }) {
 }
 
 // ============================================================================
-// 2. ORDER MANAGEMENT
+// 2. ORDER & FULFILLMENT SHARED HELPERS + ORDERS COMMAND CENTER
 // ============================================================================
-let orderUi = { search: '', status: '', payment: '', dateFrom: '', dateTo: '', page: 1 };
+let orderUi = { queue: 'all', search: '', payment: '', dateFrom: '', dateTo: '', page: 1, selected: new Set() };
+
+const WA_TPL_SHIPPED = 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} has been dispatched via {{courier}}.{{trackingLine}}';
+const WA_TPL_FAILED = 'Hi {{customerName}}, a delivery attempt for your {{storeName}} order #{{orderId}} could not be completed ({{reason}}). Please confirm a convenient time.';
+const WA_TPL_DELIVERED = 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} has been delivered! Thank you for shopping with us.';
+
+function isUnverifiedUpi(o) {
+  return String(o.paymentMethod || '').toUpperCase() === 'UPI'
+    && !o.paymentVerified
+    && String(o.paymentStatus || '').toLowerCase() !== 'rejected'
+    && String(o.status || '').toLowerCase() !== 'cancelled';
+}
+
+function isUnpaidCod(o) {
+  return String(o.paymentMethod || '').toUpperCase() === 'COD'
+    && !o.paymentVerified
+    && !['paid', 'collected'].includes(String(o.paymentStatus || '').toLowerCase())
+    && String(o.status || '').toLowerCase() !== 'cancelled';
+}
+
+function getCodCollectionAmount(o) {
+  const raw = o.shipment?.codAmount;
+  if (raw !== undefined && raw !== null && raw !== '') return Math.max(0, Number(raw));
+  return Math.max(0, Number(o.total || 0));
+}
+
+function getOrderFlags(o) {
+  const st = String(o.status || '').toLowerCase();
+  const shSt = String(o.shipment?.status || '').toLowerCase();
+  return {
+    unverifiedUpi: isUnverifiedUpi(o),
+    unpaidCod: isUnpaidCod(o),
+    cancelReq: o.cancellationRequest?.status === 'pending',
+    failedAttempt: shSt === 'delivery attempt failed',
+    rto: shSt === 'rto',
+    isIssue: st !== 'cancelled' && (o.cancellationRequest?.status === 'pending' || shSt === 'delivery attempt failed' || shSt === 'rto')
+  };
+}
+
+function matchesOrderQueue(o, queue) {
+  const st = String(o.status || 'Pending');
+  const flags = getOrderFlags(o);
+  if (queue === 'all') return true;
+  if (queue === 'upi_hold') return flags.unverifiedUpi;
+  if (queue === 'to_confirm') return st === 'Pending' && !flags.unverifiedUpi;
+  if (queue === 'ready_to_ship') return st === 'Confirmed';
+  if (queue === 'shipped') return st === 'Shipped' && !flags.failedAttempt && !flags.rto;
+  if (queue === 'delivered') return st === 'Delivered';
+  if (queue === 'issues') return flags.isIssue;
+  if (queue === 'cancelled') return st === 'Cancelled';
+  return true;
+}
+
+function buildShippedWaUrl(o, app) {
+  const sh = o.shipment || {};
+  const isLocal = isLocalDelivery(sh.courier);
+  const trackingLine = isLocal
+    ? (sh.riderNote ? ` Rider: ${sh.riderNote}` : '')
+    : [sh.trackingNumber ? ` AWB: ${sh.trackingNumber}` : '', sh.trackingUrl ? ` Track: ${sh.trackingUrl}` : ''].join('');
+  return app.buildWhatsAppUrl(
+    o.customerPhone || o.shippingAddress?.phone,
+    'orderShipped',
+    {
+      customerName: o.customerName || o.shippingAddress?.name || 'Customer',
+      orderId: o.orderNumber || o.id,
+      courier: sh.courier || 'our courier',
+      trackingNumber: sh.trackingNumber || 'Pending',
+      trackingLine
+    },
+    WA_TPL_SHIPPED
+  );
+}
+
+function exportCourierManifestCsv(ordersList, app) {
+  if (!ordersList.length) return app.toast('No orders selected to export.', 'warning');
+  downloadCsv(
+    'xcmen-courier-manifest',
+    ['orderNumber', 'date', 'customerName', 'phone', 'addressLine1', 'addressLine2', 'city', 'state', 'pincode', 'courier', 'awb', 'trackingUrl', 'riderNote', 'paymentMethod', 'paymentStatus', 'codCollectionAmount', 'itemsCount', 'status'],
+    ordersList.map(o => {
+      const a = o.shippingAddress || {};
+      const sh = o.shipment || {};
+      const unpaidCod = isUnpaidCod(o);
+      return {
+        orderNumber: o.orderNumber || o.id,
+        date: fmtDate(o.createdAt || o.createdAtMs, true),
+        customerName: o.customerName || a.name || '',
+        phone: o.customerPhone || a.phone || '',
+        addressLine1: a.line1 || '',
+        addressLine2: a.line2 || '',
+        city: a.city || '',
+        state: a.state || '',
+        pincode: a.pincode || '',
+        courier: sh.courier || '',
+        awb: isLocalDelivery(sh.courier) ? '' : (sh.trackingNumber || ''),
+        trackingUrl: isLocalDelivery(sh.courier) ? '' : (sh.trackingUrl || ''),
+        riderNote: isLocalDelivery(sh.courier) ? (sh.riderNote || '') : '',
+        paymentMethod: o.paymentMethod || 'COD',
+        paymentStatus: o.paymentStatus || 'Pending',
+        codCollectionAmount: unpaidCod ? getCodCollectionAmount(o) : 0,
+        itemsCount: (o.items || []).reduce((s, it) => s + Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0)), 0),
+        status: o.status || 'Pending'
+      };
+    })
+  );
+  app.toast(`Exported manifest for ${ordersList.length} order(s).`, 'success');
+}
+
+function renderCourierFieldsHtml(prefix, o, existingSh = null, { showStatusSelect = false } = {}) {
+  const sh = existingSh || o.shipment || {};
+  const existingCourier = String(sh.courier || '').trim();
+  const isPreset = !existingCourier || COURIER_OPTIONS.includes(existingCourier);
+  const selectedPreset = !existingCourier ? 'Delhivery' : (isPreset ? existingCourier : 'Other');
+  const local = isLocalDelivery(selectedPreset);
+  const showCod = isUnpaidCod(o);
+  const codVal = getCodCollectionAmount(o);
+  const shipStatus = sh.status || (o.status === 'Delivered' ? 'Delivered' : 'Shipped');
+
+  return `
+    <div class="form-grid">
+      <div class="field">
+        <label>Courier / Delivery Method</label>
+        <select id="${prefix}-courier">
+          ${COURIER_OPTIONS.map(c => `<option value="${esc(c)}" ${selectedPreset === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field ${selectedPreset === 'Other' ? '' : 'hidden'}" id="${prefix}-custom-wrap">
+        <label>Custom Courier Name *</label>
+        <input id="${prefix}-courier-custom" type="text" value="${esc(!isPreset ? existingCourier : '')}" placeholder="e.g. XpressBees / Ekart" />
+      </div>
+      ${showStatusSelect ? `
+        <div class="field">
+          <label>Shipment Status</label>
+          <select id="${prefix}-status">
+            ${['Shipped', 'In Transit', 'Out for Delivery', 'Delivery Attempt Failed', 'Delivered', 'RTO'].map(s => `<option ${shipStatus === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </div>` : ''}
+      <div class="field ${local ? 'hidden' : ''}" id="${prefix}-awb-wrap">
+        <label>AWB / Tracking Number</label>
+        <input id="${prefix}-awb" type="text" class="mono" value="${esc(sh.trackingNumber || '')}" placeholder="Enter AWB / consignment #" />
+      </div>
+      <div class="field col-span-2 ${local ? 'hidden' : ''}" id="${prefix}-url-wrap">
+        <label>Tracking URL (Manual)</label>
+        <input id="${prefix}-url" type="url" value="${esc(sh.trackingUrl || '')}" placeholder="Paste courier tracking link (https://...)" />
+      </div>
+      <div class="field col-span-2 ${local ? '' : 'hidden'}" id="${prefix}-rider-wrap">
+        <label>Rider / Contact Note</label>
+        <input id="${prefix}-rider" type="text" value="${esc(sh.riderNote || '')}" placeholder="e.g. Rider Ravi · 9876543210 · evening slot" />
+      </div>
+      ${showCod ? `
+        <div class="field">
+          <label>COD Collection Amount</label>
+          <input id="${prefix}-cod" type="number" min="0" step="0.01" value="${codVal}" />
+        </div>` : ''}
+      <div class="field">
+        <label>Dispatch Date</label>
+        <input id="${prefix}-date" type="date" value="${esc(toInputDate(sh.shippingDate) || toInputDate(new Date()))}" />
+      </div>
+      <div class="field">
+        <label>Expected Delivery</label>
+        <input id="${prefix}-eta" type="date" value="${esc(toInputDate(sh.expectedDeliveryDate))}" />
+      </div>
+      <div class="field col-span-2">
+        <label>Delivery Notes</label>
+        <textarea id="${prefix}-notes" rows="2" placeholder="Optional dispatch instructions or courier remark">${esc(sh.notes || '')}</textarea>
+      </div>
+    </div>
+  `;
+}
+
+function bindCourierFieldToggles(container, prefix, onChange = null) {
+  const sel = container.querySelector(`#${prefix}-courier`);
+  const sync = () => {
+    const val = sel.value;
+    const local = isLocalDelivery(val);
+    container.querySelector(`#${prefix}-custom-wrap`)?.classList.toggle('hidden', val !== 'Other');
+    container.querySelector(`#${prefix}-awb-wrap`)?.classList.toggle('hidden', local);
+    container.querySelector(`#${prefix}-url-wrap`)?.classList.toggle('hidden', local);
+    container.querySelector(`#${prefix}-rider-wrap`)?.classList.toggle('hidden', !local);
+  };
+  sel.onchange = () => { sync(); onChange?.(); };
+  sync();
+}
+
+function readCourierFields(container, prefix, order, fallbackStatus = 'Shipped') {
+  const sel = container.querySelector(`#${prefix}-courier`).value;
+  const custom = (container.querySelector(`#${prefix}-courier-custom`)?.value || '').trim();
+  const courier = sel === 'Other' ? custom : sel;
+  const local = isLocalDelivery(courier);
+  const statusEl = container.querySelector(`#${prefix}-status`);
+  const codEl = container.querySelector(`#${prefix}-cod`);
+  const prev = order.shipment || {};
+
+  const data = {
+    courier,
+    trackingNumber: local ? '' : (container.querySelector(`#${prefix}-awb`)?.value || '').trim(),
+    trackingUrl: local ? '' : (container.querySelector(`#${prefix}-url`)?.value || '').trim(),
+    riderNote: local ? (container.querySelector(`#${prefix}-rider`)?.value || '').trim() : '',
+    shippingDate: container.querySelector(`#${prefix}-date`)?.value || '',
+    expectedDeliveryDate: container.querySelector(`#${prefix}-eta`)?.value || '',
+    status: statusEl ? statusEl.value : (prev.status || fallbackStatus),
+    notes: (container.querySelector(`#${prefix}-notes`)?.value || '').trim(),
+    attempts: Number(prev.attempts || 0),
+    events: Array.isArray(prev.events) ? [...prev.events] : [],
+    updatedAt: new Date().toISOString()
+  };
+
+  if (codEl) {
+    data.codAmount = Math.max(0, Number(codEl.value || 0));
+  } else if (prev.codAmount !== undefined) {
+    data.codAmount = Number(prev.codAmount);
+  }
+  return data;
+}
+
+async function saveDispatchUpdate(order, shipmentData, { markShipped = false, markCodPaid = false, note = '' } = {}, app) {
+  const { state } = app;
+  const prevSh = order.shipment || {};
+  const nowIso = new Date().toISOString();
+  const local = isLocalDelivery(shipmentData.courier);
+  const eventNote = note || (local
+    ? `Local Delivery${shipmentData.riderNote ? ` — ${shipmentData.riderNote}` : ''}`
+    : `${shipmentData.courier}${shipmentData.trackingNumber ? ` · AWB ${shipmentData.trackingNumber}` : ''}`);
+
+  const events = [...(shipmentData.events || [])];
+  const changed = prevSh.courier !== shipmentData.courier
+    || prevSh.trackingNumber !== shipmentData.trackingNumber
+    || prevSh.riderNote !== shipmentData.riderNote
+    || prevSh.status !== shipmentData.status
+    || markShipped;
+  if (changed) {
+    events.push({
+      status: markShipped ? 'Shipped' : shipmentData.status,
+      at: nowIso,
+      by: state.admin.email,
+      note: eventNote
+    });
+  }
+  if (markShipped && ['Packed', 'Pending', 'Confirmed'].includes(shipmentData.status)) {
+    shipmentData.status = 'Shipped';
+  }
+  shipmentData.events = events;
+
+  const updates = { shipment: shipmentData, updatedAt: serverTimestamp() };
+  const history = [...(order.statusHistory || [])];
+
+  if (shipmentData.status === 'Delivered' && order.status !== 'Delivered') {
+    updates.status = 'Delivered';
+    updates.deliveredAt = serverTimestamp();
+    history.push({ status: 'Delivered', at: nowIso, by: state.admin.email, note: eventNote });
+    if (markCodPaid && isUnpaidCod(order)) {
+      updates.paymentStatus = 'Paid';
+      updates.paymentVerified = true;
+      updates.paymentCollectedAt = serverTimestamp();
+      updates.paymentVerifiedAt = serverTimestamp();
+      updates.paymentVerifiedBy = state.admin.email;
+      updates.paymentVerificationNote = note || 'COD collected on delivery';
+      history.push({ action: 'COD Payment Collected', status: 'Paid', at: nowIso, by: state.admin.email, note: updates.paymentVerificationNote });
+    }
+    updates.statusHistory = history;
+  } else if (markShipped && ['Pending', 'Confirmed'].includes(order.status || 'Pending')) {
+    updates.status = 'Shipped';
+    updates.shippedAt = order.shippedAt || serverTimestamp();
+    history.push({ status: 'Shipped', at: nowIso, by: state.admin.email, note: eventNote });
+    updates.statusHistory = history;
+  } else if (shipmentData.status === 'RTO') {
+    updates.rtoAt = serverTimestamp();
+    history.push({ action: 'Shipment RTO', status: 'RTO', at: nowIso, by: state.admin.email, note: eventNote });
+    updates.statusHistory = history;
+  } else if (changed) {
+    history.push({ action: `Shipment: ${shipmentData.status}`, status: order.status || 'Shipped', at: nowIso, by: state.admin.email, note: eventNote });
+    updates.statusHistory = history;
+  }
+
+  await updateDoc(doc(db, COLLECTIONS.orders, order.id), updates);
+  await app.log('SHIPMENT_UPDATED', 'order', order.id, `${order.orderNumber || order.id}: ${eventNote}`, prevSh, shipmentData);
+}
+
+async function confirmSingleOrder(order, app) {
+  const { state } = app;
+  const nowIso = new Date().toISOString();
+  const history = [...(order.statusHistory || []), {
+    status: 'Confirmed', at: nowIso, by: state.admin.email, note: 'Order confirmed'
+  }];
+  await updateDoc(doc(db, COLLECTIONS.orders, order.id), {
+    status: 'Confirmed',
+    confirmedAt: order.confirmedAt || serverTimestamp(),
+    statusHistory: history,
+    updatedAt: serverTimestamp()
+  });
+  await app.log('ORDER_STATUS_UPDATED', 'order', order.id, `${order.status || 'Pending'} → Confirmed`, { status: order.status }, { status: 'Confirmed' });
+}
+
+function openMarkDeliveredModal(order, app, onDone = () => {}) {
+  const unpaidCod = isUnpaidCod(order);
+  const codAmt = getCodCollectionAmount(order);
+  app.openModal({
+    title: `Mark Delivered — #${order.orderNumber || order.id}`,
+    body: `
+      <div class="field"><label>Delivery Note (Optional)</label><input id="md-note" type="text" placeholder="e.g. Handed to customer at reception" /></div>
+      ${unpaidCod ? `
+        <label class="checkbox-label mt-2">
+          <input type="checkbox" id="md-cod-paid" checked />
+          <span>Mark COD payment of <strong>${esc(app.fmtMoney(codAmt))}</strong> as <strong>Paid / Collected</strong></span>
+        </label>` : `<p class="text-xs text-muted mt-2">Payment is already settled (${esc(order.paymentMethod || 'UPI')} · ${esc(order.paymentStatus || 'Paid')}).</p>`}
+    `,
+    footer: `<button class="btn btn-secondary" id="md-cancel">Cancel</button><button class="btn btn-success" id="md-ok">Confirm Delivered</button>`,
+    onMount: (mb, mf) => {
+      mf.querySelector('#md-cancel').onclick = app.closeModal;
+      mf.querySelector('#md-ok').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+        const note = mb.querySelector('#md-note').value.trim();
+        const markCodPaid = !!mb.querySelector('#md-cod-paid')?.checked;
+        try {
+          const nowIso = new Date().toISOString();
+          const prevSh = order.shipment || {};
+          const events = [...(prevSh.events || []), { status: 'Delivered', at: nowIso, by: app.state.admin.email, note: note || 'Marked delivered' }];
+          const history = [...(order.statusHistory || []), { status: 'Delivered', at: nowIso, by: app.state.admin.email, note: note || 'Marked delivered' }];
+          const updates = {
+            status: 'Delivered',
+            deliveredAt: serverTimestamp(),
+            shipment: { ...prevSh, status: 'Delivered', events, updatedAt: nowIso },
+            statusHistory: history,
+            updatedAt: serverTimestamp()
+          };
+          if (markCodPaid && unpaidCod) {
+            updates.paymentStatus = 'Paid';
+            updates.paymentVerified = true;
+            updates.paymentCollectedAt = serverTimestamp();
+            updates.paymentVerifiedAt = serverTimestamp();
+            updates.paymentVerifiedBy = app.state.admin.email;
+            updates.paymentVerificationNote = note || `COD collected on delivery (${app.fmtMoney(codAmt)})`;
+            history.push({ action: 'COD Payment Collected', status: 'Paid', at: nowIso, by: app.state.admin.email, note: updates.paymentVerificationNote });
+          }
+          await updateDoc(doc(db, COLLECTIONS.orders, order.id), updates);
+          await app.log('ORDER_DELIVERED', 'order', order.id, `Delivered${markCodPaid && unpaidCod ? ' (COD Paid)' : ''}`, { status: order.status }, { status: 'Delivered', paymentStatus: updates.paymentStatus ?? order.paymentStatus });
+          await app.refresh(['orders']);
+          app.closeModal();
+          app.toast(`Order marked Delivered${markCodPaid && unpaidCod ? ' · COD Paid' : ''}.`, 'success');
+          onDone();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Saving…');
+    }
+  });
+}
+
+function openFailedAttemptModal(order, app, onDone = () => {}) {
+  app.openModal({
+    title: `Log Failed Delivery Attempt — #${order.orderNumber || order.id}`,
+    subtitle: `Current failed attempts recorded: ${Number(order.shipment?.attempts || 0)}`,
+    body: `
+      <div class="field">
+        <label>Reason *</label>
+        <input id="fa-reason" type="text" placeholder="e.g. Customer unreachable / Door locked / Rescheduled" />
+      </div>
+    `,
+    footer: `<button class="btn btn-secondary" id="fa-cancel">Cancel</button><button class="btn btn-danger" id="fa-ok">Log Failed Attempt</button>`,
+    onMount: (mb, mf) => {
+      mf.querySelector('#fa-cancel').onclick = app.closeModal;
+      mf.querySelector('#fa-ok').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+        const reason = mb.querySelector('#fa-reason').value.trim();
+        if (!reason) return app.toast('Enter a reason for the failed delivery attempt.', 'warning');
+        try {
+          const nowIso = new Date().toISOString();
+          const prevSh = order.shipment || {};
+          const nextAttempts = Number(prevSh.attempts || 0) + 1;
+          const events = [...(prevSh.events || []), { status: 'Delivery Attempt Failed', at: nowIso, by: app.state.admin.email, note: `Attempt #${nextAttempts}: ${reason}` }];
+          const history = [...(order.statusHistory || []), { action: `Delivery Attempt Failed (#${nextAttempts})`, status: order.status || 'Shipped', at: nowIso, by: app.state.admin.email, note: reason }];
+          await updateDoc(doc(db, COLLECTIONS.orders, order.id), {
+            shipment: { ...prevSh, status: 'Delivery Attempt Failed', attempts: nextAttempts, events, updatedAt: nowIso },
+            statusHistory: history,
+            updatedAt: serverTimestamp()
+          });
+          await app.log('DELIVERY_ATTEMPT_FAILED', 'order', order.id, `Attempt #${nextAttempts}: ${reason}`);
+          await app.refresh(['orders']);
+          app.closeModal();
+          app.toast(`Failed attempt #${nextAttempts} logged.`, 'warning');
+          onDone();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Logging…');
+    }
+  });
+}
+
+function openRtoModal(order, app, onDone = () => {}) {
+  app.openModal({
+    title: `Mark RTO (Return to Origin) — #${order.orderNumber || order.id}`,
+    body: `
+      <div class="alert alert-warning text-xs">Marks shipment status as <strong>RTO</strong> and records an audit entry. Restocking is duplicate-protected.</div>
+      <div class="field"><label>RTO Reason *</label><input id="rto-reason" type="text" placeholder="e.g. Customer refused COD parcel / 3 failed attempts" /></div>
+      <label class="checkbox-label mt-2">
+        <input type="checkbox" id="rto-restock" ${order.stockRestored ? 'disabled' : ''} />
+        <span>${order.stockRestored ? 'Stock already restored for this order' : 'Restore active item quantities to inventory (only once parcel is physically back)'}</span>
+      </label>
+      <label class="checkbox-label mt-2">
+        <input type="checkbox" id="rto-cancel-order" />
+        <span>Also set Order status to <strong>Cancelled</strong></span>
+      </label>
+    `,
+    footer: `<button class="btn btn-secondary" id="rto-no">Cancel</button><button class="btn btn-danger" id="rto-yes">Confirm RTO</button>`,
+    onMount: (mb, mf) => {
+      mf.querySelector('#rto-no').onclick = app.closeModal;
+      mf.querySelector('#rto-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+        const reason = mb.querySelector('#rto-reason').value.trim();
+        const restock = mb.querySelector('#rto-restock').checked;
+        const cancelOrder = mb.querySelector('#rto-cancel-order').checked;
+        if (!reason) return app.toast('Enter an RTO reason.', 'warning');
+        try {
+          const nowIso = new Date().toISOString();
+          const prevSh = order.shipment || {};
+          const events = [...(prevSh.events || []), { status: 'RTO', at: nowIso, by: app.state.admin.email, note: reason }];
+          const history = [...(order.statusHistory || []), { action: 'Shipment RTO', status: cancelOrder ? 'Cancelled' : (order.status || 'Shipped'), at: nowIso, by: app.state.admin.email, note: reason }];
+          const updates = {
+            shipment: { ...prevSh, status: 'RTO', events, updatedAt: nowIso },
+            rtoAt: serverTimestamp(),
+            rtoReason: reason,
+            statusHistory: history,
+            updatedAt: serverTimestamp()
+          };
+          if (cancelOrder) {
+            updates.status = 'Cancelled';
+            updates.cancelledAt = serverTimestamp();
+            updates.cancellationReason = `RTO: ${reason}`;
+          }
+          if (restock && !order.stockRestored) {
+            for (const it of activeItemsOf(order)) {
+              if (it.activeQty > 0 && it.productId && it.size) {
+                await adjustProductSizeStock({
+                  productId: it.productId, size: it.size, delta: it.activeQty,
+                  movementType: 'ORDER_RESTOCK',
+                  reason: `RTO return received: ${reason}`,
+                  relatedRef: order.orderNumber || order.id,
+                  adminProfile: app.state.admin
+                });
+              }
+            }
+            updates.stockRestored = true;
+            updates.restockedAt = serverTimestamp();
+          }
+          await updateDoc(doc(db, COLLECTIONS.orders, order.id), updates);
+          await app.log('ORDER_RTO', 'order', order.id, `RTO: ${reason}${restock && !order.stockRestored ? ' (restocked)' : ''}`);
+          await app.refresh(['orders', 'products', 'inventoryLogs']);
+          app.closeModal();
+          app.toast('Shipment marked RTO.', 'warning');
+          onDone();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Saving…');
+    }
+  });
+}
+
+function openInlineUpiVerifyModal(order, approve, app, onDone = () => {}) {
+  app.openModal({
+    title: `${approve ? 'Verify' : 'Reject'} UPI Payment — #${order.orderNumber || order.id}`,
+    body: `
+      <div class="alert alert-info">Expected: <strong>${esc(app.fmtMoney(order.total))}</strong> · UTR: <strong class="mono">${esc(order.utr || 'None')}</strong></div>
+      <div class="field"><label>Verification Notes ${approve ? '(Confirm bank statement match)' : '(Mandatory rejection reason)'}</label>
+      <textarea id="iupi-note" placeholder="${approve ? 'Matched in bank statement ref #...' : 'UTR not found / amount mismatch'}"></textarea></div>
+    `,
+    footer: `<button class="btn btn-secondary" id="iu-cancel">Cancel</button><button class="btn ${approve ? 'btn-success' : 'btn-danger'}" id="iu-ok">${approve ? 'Confirm Verified' : 'Mark Rejected'}</button>`,
+    onMount: (mb, mf) => {
+      mf.querySelector('#iu-cancel').onclick = app.closeModal;
+      mf.querySelector('#iu-ok').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+        const note = mb.querySelector('#iupi-note').value.trim();
+        if (!approve && !note) return app.toast('Rejection reason is mandatory.', 'warning');
+        try {
+          const nowIso = new Date().toISOString();
+          const history = [...(order.statusHistory || []), {
+            action: approve ? 'UPI Payment Verified' : 'UPI Payment Rejected',
+            status: order.status || 'Pending', at: nowIso, by: app.state.admin.email, note
+          }];
+          await updateDoc(doc(db, COLLECTIONS.orders, order.id), {
+            paymentVerified: approve,
+            paymentStatus: approve ? 'Verified' : 'Rejected',
+            paymentVerificationNote: note,
+            paymentVerifiedBy: app.state.admin.email,
+            paymentVerifiedAt: serverTimestamp(),
+            statusHistory: history,
+            updatedAt: serverTimestamp()
+          });
+          await app.log(approve ? 'PAYMENT_VERIFIED' : 'PAYMENT_REJECTED', 'order', order.id, `UPI ${approve ? 'verified' : 'rejected'} (${order.utr || 'no UTR'})`, { paymentStatus: order.paymentStatus }, { paymentStatus: approve ? 'Verified' : 'Rejected', note });
+          await app.refresh(['orders']);
+          app.closeModal();
+          app.toast(`Payment marked as ${approve ? 'Verified' : 'Rejected'}.`, approve ? 'success' : 'warning');
+          onDone();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Updating…');
+    }
+  });
+}
+
+function openDispatchModal(o, app, onDone = () => {}) {
+  let draftCtl = null;
+  const sh = o.shipment || {};
+  app.openModal({
+    title: `Dispatch / Shipment — #${o.orderNumber || o.id}`,
+    subtitle: `${o.customerName || o.shippingAddress?.name || 'Customer'} · ${[o.shippingAddress?.city, o.shippingAddress?.pincode].filter(Boolean).join(' ')}`,
+    body: `
+      <div id="sh-draft-slot"></div>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+      ${renderCourierFieldsHtml('sh', o, sh, { showStatusSelect: true })}
+      <label class="checkbox-label mt-2">
+        <input type="checkbox" id="sh-mark-order" ${['Pending', 'Confirmed'].includes(o.status || 'Pending') ? 'checked' : ''} />
+        <span>Also move order status to <strong>Shipped</strong></span>
+      </label>
+      ${isUnpaidCod(o) ? `
+        <label class="checkbox-label mt-1 hidden" id="sh-cod-paid-wrap">
+          <input type="checkbox" id="sh-cod-paid" checked />
+          <span>Mark COD payment as <strong>Paid / Collected</strong> if setting Shipment Status to Delivered</span>
+        </label>` : ''}
+    `,
+    footer: `<button type="button" class="btn btn-secondary" id="sh-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="sh-cancel">Cancel</button><button class="btn btn-primary" id="sh-save">Save Shipment</button>`,
+    onMount: (mb, mf) => {
+      bindCourierFieldToggles(mb, 'sh');
+      const statusSel = mb.querySelector('#sh-status');
+      const codWrap = mb.querySelector('#sh-cod-paid-wrap');
+      const syncCodWrap = () => codWrap?.classList.toggle('hidden', statusSel?.value !== 'Delivered');
+      statusSel?.addEventListener('change', syncCodWrap);
+      syncCodWrap();
+
+      draftCtl = app.attachFormDraft(mb, {
+        key: `dispatch:${o.id}`, bannerHost: mb.querySelector('#sh-draft-slot'), saveBtn: mf.querySelector('#sh-draft'),
+        getData: () => ({
+          courier: mb.querySelector('#sh-courier').value,
+          courierCustom: mb.querySelector('#sh-courier-custom')?.value || '',
+          awb: mb.querySelector('#sh-awb')?.value || '',
+          url: mb.querySelector('#sh-url')?.value || '',
+          rider: mb.querySelector('#sh-rider')?.value || '',
+          cod: mb.querySelector('#sh-cod')?.value ?? '',
+          date: mb.querySelector('#sh-date').value,
+          eta: mb.querySelector('#sh-eta').value,
+          status: mb.querySelector('#sh-status').value,
+          notes: mb.querySelector('#sh-notes').value
+        }),
+        applyData: (d) => {
+          if (d.courier) { mb.querySelector('#sh-courier').value = d.courier; bindCourierFieldToggles(mb, 'sh'); }
+          if (mb.querySelector('#sh-courier-custom')) mb.querySelector('#sh-courier-custom').value = d.courierCustom || '';
+          if (mb.querySelector('#sh-awb')) mb.querySelector('#sh-awb').value = d.awb || '';
+          if (mb.querySelector('#sh-url')) mb.querySelector('#sh-url').value = d.url || '';
+          if (mb.querySelector('#sh-rider')) mb.querySelector('#sh-rider').value = d.rider || '';
+          if (mb.querySelector('#sh-cod') && d.cod !== '') mb.querySelector('#sh-cod').value = d.cod;
+          if (d.date) mb.querySelector('#sh-date').value = d.date;
+          mb.querySelector('#sh-eta').value = d.eta || '';
+          if (d.status) { mb.querySelector('#sh-status').value = d.status; syncCodWrap(); }
+          mb.querySelector('#sh-notes').value = d.notes || '';
+        }
+      });
+
+      mf.querySelector('#sh-cancel').onclick = app.closeModal;
+      mf.querySelector('#sh-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+        const shipment = readCourierFields(mb, 'sh', o);
+        if (!shipment.courier) return app.toast('Enter the courier name.', 'warning');
+        const markShipped = mb.querySelector('#sh-mark-order').checked && ['Pending', 'Confirmed'].includes(o.status || 'Pending');
+        const markCodPaid = !!mb.querySelector('#sh-cod-paid')?.checked;
+        try {
+          await saveDispatchUpdate(o, shipment, { markShipped, markCodPaid }, app);
+          draftCtl?.clear();
+          await app.refresh(['orders']);
+          app.closeModal();
+          app.toast(markShipped ? 'Dispatched & marked Shipped.' : 'Shipment details updated.', 'success');
+          onDone();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Saving…');
+    },
+    onClose: () => draftCtl?.destroy()
+  });
+}
 
 export async function renderOrders(root, { app, params = {} }) {
   if (params.search !== undefined) { orderUi.search = params.search; orderUi.page = 1; }
   const { state, fmtMoney } = app;
   const pageSize = 20;
+  const allOrders = state.cache.orders;
+  const existingIds = new Set(allOrders.map(o => o.id));
+  orderUi.selected.forEach(id => { if (!existingIds.has(id)) orderUi.selected.delete(id); });
 
-  const filtered = state.cache.orders.filter(o => {
+  const baseFiltered = allOrders.filter(o => {
     const q = orderUi.search.trim().toLowerCase();
     if (q) {
-      const hay = [o.id, o.orderNumber, o.customerName, o.customerPhone, o.customerEmail, o.utr].join(' ').toLowerCase();
+      const hay = [
+        o.id, o.orderNumber, o.customerName, o.customerPhone, o.customerEmail,
+        o.utr, o.shippingAddress?.city, o.shippingAddress?.pincode,
+        o.shipment?.courier, o.shipment?.trackingNumber, o.shipment?.riderNote
+      ].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    if (orderUi.status && o.status !== orderUi.status) return false;
     if (orderUi.payment && String(o.paymentMethod || '').toUpperCase() !== orderUi.payment) return false;
     if (orderUi.dateFrom || orderUi.dateTo) {
       const d = getOrderDate(o);
@@ -348,15 +919,30 @@ export async function renderOrders(root, { app, params = {} }) {
     return true;
   });
 
+  const queues = [
+    { id: 'all', label: 'All' },
+    { id: 'upi_hold', label: 'UPI Hold' },
+    { id: 'to_confirm', label: 'To Confirm' },
+    { id: 'ready_to_ship', label: 'Ready to Ship' },
+    { id: 'shipped', label: 'Shipped' },
+    { id: 'issues', label: 'Issues' },
+    { id: 'delivered', label: 'Delivered' },
+    { id: 'cancelled', label: 'Cancelled' }
+  ];
+  const queueCounts = Object.fromEntries(queues.map(q => [q.id, baseFiltered.filter(o => matchesOrderQueue(o, q.id)).length]));
+  const filtered = baseFiltered.filter(o => matchesOrderQueue(o, orderUi.queue));
+
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   orderUi.page = Math.min(orderUi.page, totalPages);
   const rows = filtered.slice((orderUi.page - 1) * pageSize, orderUi.page * pageSize);
+  const allVisibleSelected = rows.length > 0 && rows.every(o => orderUi.selected.has(o.id));
+  const selectedOrders = allOrders.filter(o => orderUi.selected.has(o.id));
 
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta">
         <h2>Orders</h2>
-        <p>${filtered.length} matching order(s) · sorted newest first</p>
+        <p>${filtered.length} order(s) in this queue · sorted newest first</p>
       </div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="ord-export-btn">${icon('download', 15)} Export CSV</button>
@@ -364,13 +950,25 @@ export async function renderOrders(root, { app, params = {} }) {
       </div>
     </div>
 
+    <div class="tabs">
+      ${queues.map(q => `<button class="tab-btn ${orderUi.queue === q.id ? 'active' : ''}" data-oqueue="${q.id}">${esc(q.label)} <span class="tab-count">${queueCounts[q.id]}</span></button>`).join('')}
+    </div>
+
+    ${selectedOrders.length ? `
+      <div class="bulk-bar mb-3">
+        <strong>${selectedOrders.length} selected</strong>
+        <div class="btn-row" style="flex-wrap:wrap">
+          <button class="btn btn-sm btn-primary" id="ord-bulk-confirm">${icon('check', 13)} Confirm</button>
+          <button class="btn btn-sm btn-secondary" id="ord-bulk-slip">${icon('clipboard', 13)} Packing Slips</button>
+          <button class="btn btn-sm btn-secondary" id="ord-bulk-label">${icon('printer', 13)} Shipping Labels</button>
+          <button class="btn btn-sm btn-secondary" id="ord-bulk-manifest">${icon('download', 13)} Manifest CSV</button>
+          <button class="btn btn-sm btn-ghost" id="ord-bulk-clear">Clear</button>
+        </div>
+      </div>` : ''}
+
     <div class="panel">
       <div class="toolbar">
-        <div class="search-field">${icon('search', 14)}<input id="ord-search" type="search" placeholder="Order ID, customer, phone, UTR…" value="${esc(orderUi.search)}" /></div>
-        <select id="ord-status">
-          <option value="">All Statuses</option>
-          ${['Pending','Confirmed','Shipped','Delivered','Cancelled'].map(s => `<option ${orderUi.status === s ? 'selected' : ''}>${s}</option>`).join('')}
-        </select>
+        <div class="search-field">${icon('search', 14)}<input id="ord-search" type="search" placeholder="Order ID, customer, phone, city/PIN, UTR, AWB…" value="${esc(orderUi.search)}" /></div>
         <select id="ord-pay">
           <option value="">All Payments</option>
           <option value="COD" ${orderUi.payment === 'COD' ? 'selected' : ''}>COD</option>
@@ -383,31 +981,58 @@ export async function renderOrders(root, { app, params = {} }) {
         <table class="data-table">
           <thead>
             <tr>
-              <th>Order ID</th><th>Customer</th><th>Date</th><th>Items</th>
-              <th class="num">Total</th><th>Payment</th><th>Status</th><th class="text-right" style="width:56px"></th>
+              <th style="width:36px"><input type="checkbox" id="ord-sel-all" ${allVisibleSelected ? 'checked' : ''} aria-label="Select visible orders" /></th>
+              <th>Order</th><th>Customer / Destination</th><th>Items</th>
+              <th class="num">Total</th><th>Payment</th><th>Fulfillment</th><th class="text-right" style="width:56px"></th>
             </tr>
           </thead>
           <tbody>
-            ${rows.length ? rows.map(o => `
+            ${rows.length ? rows.map(o => {
+              const f = getOrderFlags(o);
+              const sh = o.shipment || {};
+              const local = isLocalDelivery(sh.courier);
+              const addr = o.shippingAddress || {};
+              const age = fmtRelativeAge(o.createdAt || o.createdAtMs);
+              const codAmt = getCodCollectionAmount(o);
+              return `
               <tr>
+                <td><input type="checkbox" data-osel="${esc(o.id)}" ${orderUi.selected.has(o.id) ? 'checked' : ''} aria-label="Select order ${esc(o.orderNumber || o.id)}" /></td>
                 <td>
                   <strong class="mono clickable-title" data-open-order="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
-                  ${o.cancellationRequest?.status === 'pending' ? `<br/><span class="badge badge-danger" style="font-size:10px">Cancel Req</span>` : ''}
-                  ${o.isManualOrder ? `<br/><span class="badge" style="font-size:10px">Manual / Test</span>` : ''}
+                  <div class="text-xs text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}${age ? ` · ${esc(age)}` : ''}</div>
+                  <div class="order-flags">
+                    ${f.cancelReq ? `<span class="flag-chip danger">Cancel Req</span>` : ''}
+                    ${f.rto ? `<span class="flag-chip danger">RTO</span>` : ''}
+                    ${f.failedAttempt ? `<span class="flag-chip danger">Failed ×${Number(sh.attempts || 1)}</span>` : ''}
+                    ${f.unverifiedUpi ? `<span class="flag-chip warn">Verify UPI</span>` : ''}
+                    ${o.isManualOrder ? `<span class="flag-chip">Manual</span>` : ''}
+                  </div>
                 </td>
                 <td>
-                  <div class="fw-600">${esc(o.customerName || o.shippingAddress?.name || 'Customer')}</div>
-                  <div class="text-xs text-muted">${esc(o.customerPhone || o.shippingAddress?.phone || o.customerEmail || '')}</div>
+                  <div class="fw-600">${esc(o.customerName || addr.name || 'Customer')}</div>
+                  <div class="text-xs text-muted">${esc([addr.city, addr.pincode].filter(Boolean).join(' ') || o.customerPhone || addr.phone || '')}</div>
                 </td>
-                <td class="text-sm">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</td>
-                <td class="text-sm">${(o.items || []).reduce((s, it) => s + Number(it.quantity || 0), 0)} unit(s)</td>
+                <td class="text-sm">${(o.items || []).reduce((s, it) => s + Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0)), 0)} unit(s)</td>
                 <td class="num fw-600">${esc(fmtMoney(o.total || 0))}${o.refundedAmount ? `<div class="text-xs text-danger">-${esc(fmtMoney(o.refundedAmount))} ref</div>` : ''}</td>
                 <td>
                   <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+                  ${f.unpaidCod ? `<div><span class="cod-amount-pill">Collect ${esc(fmtMoney(codAmt))}</span></div>` : ''}
                 </td>
-                <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
+                <td>
+                  <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
+                  ${sh.courier ? `
+                    <div class="order-courier-mini">
+                      <span>${esc(sh.courier)}</span>
+                      ${local
+                        ? (sh.riderNote ? `<span class="text-muted truncate" style="max-width:130px">${esc(sh.riderNote)}</span>` : '')
+                        : (sh.trackingUrl
+                          ? `<a href="${esc(safeUrl(sh.trackingUrl))}" target="_blank" rel="noopener">${esc(sh.trackingNumber || 'Track')}</a>`
+                          : (sh.trackingNumber ? `<span class="mono text-muted">${esc(sh.trackingNumber)}</span>` : ''))}
+                    </div>` : ''}
+                </td>
                 <td class="text-right">${app.renderKebabTrigger(`ord:${o.id}`)}</td>
-              </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No orders found</strong><p>New storefront orders placed in Firestore appear here in real time, or click <strong>Create Order</strong> to add a manual/test order.</p></div></td></tr>`}
+              </tr>`;
+            }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No orders in this queue</strong><p>Switch queue tabs or adjust filters to view other orders.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -421,25 +1046,63 @@ export async function renderOrders(root, { app, params = {} }) {
     </div>
   `;
 
+  root.querySelectorAll('[data-oqueue]').forEach(b => b.onclick = () => {
+    orderUi.queue = b.dataset.oqueue; orderUi.page = 1; renderOrders(root, { app });
+  });
+
   const applyFilter = debounce(() => { orderUi.page = 1; renderOrders(root, { app }); }, 200);
   root.querySelector('#ord-search').oninput = (e) => { orderUi.search = e.target.value; applyFilter(); };
-  root.querySelector('#ord-status').onchange = (e) => { orderUi.status = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-pay').onchange = (e) => { orderUi.payment = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-from').onchange = (e) => { orderUi.dateFrom = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-to').onchange = (e) => { orderUi.dateTo = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-prev').onclick = () => { orderUi.page--; renderOrders(root, { app }); };
   root.querySelector('#ord-next').onclick = () => { orderUi.page++; renderOrders(root, { app }); };
 
+  root.querySelector('#ord-sel-all').onchange = (e) => {
+    rows.forEach(o => e.target.checked ? orderUi.selected.add(o.id) : orderUi.selected.delete(o.id));
+    renderOrders(root, { app });
+  };
+  root.querySelectorAll('[data-osel]').forEach(cb => cb.onchange = () => {
+    cb.checked ? orderUi.selected.add(cb.dataset.osel) : orderUi.selected.delete(cb.dataset.osel);
+    renderOrders(root, { app });
+  });
+
+  root.querySelector('#ord-bulk-clear')?.addEventListener('click', () => { orderUi.selected.clear(); renderOrders(root, { app }); });
+  root.querySelector('#ord-bulk-slip')?.addEventListener('click', () => app.printDocumentsBatch('Packing Slip', selectedOrders));
+  root.querySelector('#ord-bulk-label')?.addEventListener('click', () => app.printDocumentsBatch('Shipping Label', selectedOrders));
+  root.querySelector('#ord-bulk-manifest')?.addEventListener('click', () => exportCourierManifestCsv(selectedOrders, app));
+  root.querySelector('#ord-bulk-confirm')?.addEventListener('click', (e) => app.withBtnLoading(e.currentTarget, async () => {
+    let confirmed = 0, skippedUpi = 0, skippedOther = 0;
+    for (const o of selectedOrders) {
+      if ((o.status || 'Pending') !== 'Pending') { skippedOther++; continue; }
+      if (isUnverifiedUpi(o)) { skippedUpi++; continue; }
+      await confirmSingleOrder(o, app);
+      confirmed++;
+    }
+    orderUi.selected.clear();
+    await app.refresh(['orders']);
+    const msg = [
+      `Confirmed ${confirmed} order(s)`,
+      skippedUpi ? `skipped ${skippedUpi} unverified UPI` : '',
+      skippedOther ? `skipped ${skippedOther} non-pending` : ''
+    ].filter(Boolean).join(' · ');
+    app.toast(msg, confirmed ? 'success' : 'warning');
+    renderOrders(root, { app });
+  }, 'Confirming…'));
+
   root.querySelector('#ord-export-btn').onclick = () => {
-    downloadCsv('xcmen-orders', ['orderId', 'date', 'customerName', 'phone', 'email', 'subtotal', 'discount', 'shippingFee', 'total', 'refundedAmount', 'paymentMethod', 'paymentStatus', 'utr', 'status', 'courier', 'trackingNumber'],
+    downloadCsv('xcmen-orders', ['orderId', 'date', 'customerName', 'phone', 'email', 'city', 'pincode', 'subtotal', 'discount', 'shippingFee', 'total', 'refundedAmount', 'paymentMethod', 'paymentStatus', 'codCollectionAmount', 'utr', 'status', 'courier', 'trackingNumber', 'trackingUrl', 'riderNote'],
       filtered.map(o => ({
         orderId: o.orderNumber || o.id, date: fmtDate(o.createdAt || o.createdAtMs, true),
         customerName: o.customerName || '', phone: o.customerPhone || '', email: o.customerEmail || '',
+        city: o.shippingAddress?.city || '', pincode: o.shippingAddress?.pincode || '',
         subtotal: o.subtotal || 0, discount: o.discount || 0, shippingFee: o.shippingFee || 0,
         total: o.total || 0, refundedAmount: o.refundedAmount || 0,
         paymentMethod: o.paymentMethod || '', paymentStatus: o.paymentStatus || '',
+        codCollectionAmount: isUnpaidCod(o) ? getCodCollectionAmount(o) : 0,
         utr: o.utr || '', status: o.status || '',
-        courier: o.shipment?.courier || '', trackingNumber: o.shipment?.trackingNumber || ''
+        courier: o.shipment?.courier || '', trackingNumber: o.shipment?.trackingNumber || '',
+        trackingUrl: o.shipment?.trackingUrl || '', riderNote: o.shipment?.riderNote || ''
       })));
     app.toast('Orders exported to CSV.', 'success');
   };
@@ -451,20 +1114,27 @@ export async function renderOrders(root, { app, params = {} }) {
   });
 
   app.bindKebabMenus(root, (key) => {
-    const o = state.cache.orders.find(x => x.id === key.replace('ord:', ''));
+    const o = allOrders.find(x => x.id === key.replace('ord:', ''));
     if (!o) return [];
+    const st = o.status || 'Pending';
     const wa = app.buildWhatsAppUrl(o.customerPhone || o.shippingAddress?.phone, 'orderConfirmed', {
       customerName: o.customerName || o.shippingAddress?.name || 'Customer',
       orderId: o.orderNumber || o.id, total: fmtMoney(o.total || 0)
     });
+    const waShip = o.shipment?.courier ? buildShippedWaUrl(o, app) : '';
     return [
       { label: 'Manage Order', icon: 'eye', onClick: () => openOrderDrawer(o.id, app, () => renderOrders(root, { app })) },
+      ...(st === 'Pending' && !isUnverifiedUpi(o) ? [{ label: 'Confirm Order', icon: 'check', variant: 'success', onClick: async () => { try { await confirmSingleOrder(o, app); await app.refresh(['orders']); app.toast('Order confirmed.', 'success'); renderOrders(root, { app }); } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); } } }] : []),
+      ...(st === 'Confirmed' || st === 'Shipped' ? [{ label: st === 'Confirmed' ? 'Dispatch / Ship' : 'Update Shipment', icon: 'truck', onClick: () => openDispatchModal(o, app, () => renderOrders(root, { app })) }] : []),
+      ...(st === 'Shipped' ? [{ label: 'Mark Delivered', icon: 'check', variant: 'success', onClick: () => openMarkDeliveredModal(o, app, () => renderOrders(root, { app })) }] : []),
       { separator: true },
       { label: 'Print Invoice', icon: 'printer', onClick: () => app.printDocument('Order Invoice', o) },
       { label: 'Print Receipt', icon: 'file', onClick: () => app.printDocument('Customer Receipt', o) },
       { label: 'Print Packing Slip', icon: 'clipboard', onClick: () => app.printDocument('Packing Slip', o) },
       { label: 'Print Shipping Label', icon: 'truck', onClick: () => app.printDocument('Shipping Label', o) },
-      ...(wa ? [{ separator: true }, { label: 'WhatsApp Confirm', icon: 'message', href: wa }] : [])
+      ...(wa || waShip ? [{ separator: true }] : []),
+      ...(wa ? [{ label: 'WhatsApp Confirm', icon: 'message', href: wa }] : []),
+      ...(waShip ? [{ label: 'WhatsApp Tracking', icon: 'message', href: waShip }] : [])
     ];
   });
 }
@@ -816,24 +1486,186 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
   if (!order) return app.toast('Order not found.', 'error');
   const { fmtMoney, state } = app;
   const addr = order.shippingAddress || {};
+  const sh = order.shipment || {};
+  const st = order.status || 'Pending';
+  const flags = getOrderFlags(order);
+  const unpaidCod = isUnpaidCod(order);
+  const codAmt = getCodCollectionAmount(order);
+  const local = isLocalDelivery(sh.courier);
+  const linkedReturns = (state.cache.returns || []).filter(r => r.orderId === order.id || (order.orderNumber && r.orderNumber === order.orderNumber));
+  const linkedRefunds = order.refunds || [];
+
+  const reopen = () => { onChanged(); openOrderDrawer(orderId, app, onChanged); };
+
   const waConfirm = app.buildWhatsAppUrl(order.customerPhone || addr.phone, 'orderConfirmed', {
     customerName: order.customerName || addr.name || 'Customer',
     orderId: order.orderNumber || order.id,
     total: fmtMoney(order.total || 0)
   });
-  const waShip = app.buildWhatsAppUrl(order.customerPhone || addr.phone, 'orderShipped', {
+  const waShip = sh.courier ? buildShippedWaUrl(order, app) : '';
+  const waFailed = app.buildWhatsAppUrl(order.customerPhone || addr.phone, 'deliveryFailed', {
     customerName: order.customerName || addr.name || 'Customer',
     orderId: order.orderNumber || order.id,
-    courier: order.shipment?.courier || 'our courier',
-    trackingNumber: order.shipment?.trackingNumber || 'Pending'
+    reason: sh.events?.slice().reverse().find(ev => ev.status === 'Delivery Attempt Failed')?.note || 'delivery attempt unsuccessful'
+  }, WA_TPL_FAILED);
+  const waDelivered = app.buildWhatsAppUrl(order.customerPhone || addr.phone, 'orderDelivered', {
+    customerName: order.customerName || addr.name || 'Customer',
+    orderId: order.orderNumber || order.id
+  }, WA_TPL_DELIVERED);
+
+  // 4-step fulfillment stepper
+  const stepOrder = ['Pending', 'Confirmed', 'Shipped', 'Delivered'];
+  const curIdx = stepOrder.indexOf(st);
+  const isCancelled = st === 'Cancelled';
+  const stepSub = {
+    Pending: fmtRelativeAge(order.createdAt || order.createdAtMs),
+    Confirmed: order.confirmedAt ? fmtDate(order.confirmedAt) : '',
+    Shipped: order.shippedAt ? fmtDate(order.shippedAt) : (sh.courier ? sh.courier : ''),
+    Delivered: order.deliveredAt ? fmtDate(order.deliveredAt) : ''
+  };
+  const stepperHtml = `<div class="order-stepper">
+    ${stepOrder.map((label, idx) => {
+      let cls = '';
+      let dot = String(idx + 1);
+      if (isCancelled && idx === 0) { cls = 'alert'; dot = '×'; }
+      else if (flags.rto && label === 'Shipped') { cls = 'alert'; dot = '!'; }
+      else if (flags.failedAttempt && label === 'Shipped') { cls = 'alert'; dot = '!'; }
+      else if (!isCancelled && curIdx > idx) { cls = 'done'; dot = '✓'; }
+      else if (!isCancelled && curIdx === idx) { cls = label === 'Delivered' ? 'done' : 'current'; dot = label === 'Delivered' ? '✓' : String(idx + 1); }
+      return `<div class="stepper-step ${cls}">
+        <span class="stepper-dot">${dot}</span>
+        <span class="stepper-label">${label}</span>
+        ${stepSub[label] ? `<span class="stepper-sub">${esc(stepSub[label])}</span>` : ''}
+      </div>`;
+    }).join('')}
+  </div>`;
+
+  // Contextual Next-Action Card
+  let nextActionHtml = '';
+  let hasInlineDispatch = false;
+  if (st === 'Cancelled') {
+    nextActionHtml = `
+      <div class="next-action-card tone-danger">
+        <div class="next-action-head">
+          <div>
+            <h4>Order Cancelled</h4>
+            <p>${esc(order.cancellationReason || 'No reason recorded')} · ${order.stockRestored ? 'Inventory restored' : 'Inventory not restored'}</p>
+          </div>
+        </div>
+      </div>`;
+  } else if (st === 'Pending' && flags.unverifiedUpi) {
+    nextActionHtml = `
+      <div class="next-action-card tone-warn">
+        <div class="next-action-head">
+          <div>
+            <h4>${icon('alertTriangle', 15)} Payment Hold — Verify UPI Before Confirming</h4>
+            <p>Expected <strong>${esc(fmtMoney(order.total || 0))}</strong> · UTR: <strong class="mono">${esc(order.utr || 'Not submitted')}</strong></p>
+          </div>
+        </div>
+        <div class="btn-row" style="flex-wrap:wrap">
+          <button class="btn btn-sm btn-success" id="na-upi-ok">${icon('check', 13)} Verify UPI</button>
+          <button class="btn btn-sm btn-danger-outline" id="na-upi-no">Reject UPI</button>
+          <button class="btn btn-sm btn-secondary" id="na-confirm-force">Confirm Anyway</button>
+        </div>
+      </div>`;
+  } else if (st === 'Pending') {
+    nextActionHtml = `
+      <div class="next-action-card tone-info">
+        <div class="next-action-head">
+          <div>
+            <h4>Next Step: Confirm Order</h4>
+            <p>${unpaidCod ? `COD order · collect <strong>${esc(fmtMoney(codAmt))}</strong> on delivery.` : `Payment ready (${esc(order.paymentMethod || 'UPI')} · ${esc(order.paymentStatus || 'Verified')}).`}</p>
+          </div>
+          <button class="btn btn-sm btn-primary" id="na-confirm">${icon('check', 14)} Confirm Order</button>
+        </div>
+      </div>`;
+  } else if (st === 'Confirmed') {
+    hasInlineDispatch = true;
+    nextActionHtml = `
+      <div class="next-action-card tone-info">
+        <div class="next-action-head">
+          <div>
+            <h4>Next Step: Dispatch &amp; Mark Shipped</h4>
+            <p>Select courier, enter AWB &amp; manual tracking URL (or Rider note for Local Delivery).</p>
+          </div>
+          <span class="draft-status-pill hidden" data-draft-indicator></span>
+        </div>
+        <div id="od-disp-draft"></div>
+        <div id="od-disp-form">
+          ${renderCourierFieldsHtml('od-sh', order, sh, { showStatusSelect: false })}
+          <div class="btn-row mt-3" style="flex-wrap:wrap">
+            <button class="btn btn-sm btn-primary" id="na-dispatch">${icon('truck', 14)} Save &amp; Mark Shipped</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="na-disp-draft">${icon('save', 13)} Save Draft</button>
+          </div>
+        </div>
+      </div>`;
+  } else if (st === 'Shipped') {
+    const tone = (flags.rto || flags.failedAttempt) ? 'tone-danger' : 'tone-info';
+    nextActionHtml = `
+      <div class="next-action-card ${tone}">
+        <div class="next-action-head">
+          <div>
+            <h4>${flags.rto ? 'Shipment Marked RTO' : (flags.failedAttempt ? `Delivery Attempt Failed (×${Number(sh.attempts || 1)})` : 'In Transit — Awaiting Delivery')}</h4>
+            <p>
+              <strong>${esc(sh.courier || 'Unassigned')}</strong>
+              ${local
+                ? (sh.riderNote ? ` · Rider: ${esc(sh.riderNote)}` : '')
+                : (sh.trackingUrl
+                  ? ` · <a href="${esc(safeUrl(sh.trackingUrl))}" target="_blank" rel="noopener" style="color:var(--info);text-decoration:underline">${esc(sh.trackingNumber || 'Track')}</a>`
+                  : (sh.trackingNumber ? ` · AWB <span class="mono">${esc(sh.trackingNumber)}</span>` : ''))}
+              ${unpaidCod ? ` · COD to collect: <strong>${esc(fmtMoney(codAmt))}</strong>` : ''}
+            </p>
+          </div>
+        </div>
+        <div class="btn-row" style="flex-wrap:wrap">
+          <button class="btn btn-sm btn-success" id="na-delivered">${icon('check', 13)} Mark Delivered</button>
+          <button class="btn btn-sm btn-secondary" id="na-edit-ship">${icon('truck', 13)} Edit Dispatch</button>
+          <button class="btn btn-sm btn-danger-outline" id="na-failed">Log Failed Attempt</button>
+          ${!flags.rto ? `<button class="btn btn-sm btn-danger-outline" id="na-rto">Mark RTO</button>` : ''}
+          ${flags.failedAttempt && waFailed ? `<a class="btn btn-sm btn-ghost" href="${esc(waFailed)}" target="_blank" rel="noopener">WhatsApp Retry</a>` : ''}
+        </div>
+      </div>`;
+  } else if (st === 'Delivered') {
+    nextActionHtml = `
+      <div class="next-action-card tone-success">
+        <div class="next-action-head">
+          <div>
+            <h4>Delivered${order.deliveredAt ? ` on ${esc(fmtDate(order.deliveredAt))}` : ''}</h4>
+            <p>${unpaidCod ? `COD payment of <strong>${esc(fmtMoney(codAmt))}</strong> is still marked unpaid.` : `Payment settled (${esc(order.paymentMethod || 'COD')} · ${esc(order.paymentStatus || 'Paid')}).`}</p>
+          </div>
+          <div class="btn-row">
+            ${unpaidCod ? `<button class="btn btn-sm btn-primary" id="na-cod-paid">${icon('check', 13)} Mark COD Paid</button>` : ''}
+            ${waDelivered ? `<a class="btn btn-sm btn-ghost" href="${esc(waDelivered)}" target="_blank" rel="noopener">WhatsApp Thanks</a>` : ''}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  // Merge statusHistory and shipment.events into one sorted timeline
+  const mergedEvents = [
+    ...(order.statusHistory || [{ status: st, at: order.createdAt || order.createdAtMs, by: 'System' }]).map(h => ({
+      source: 'Order', title: h.action || h.status || 'Update', at: h.at, by: h.by || 'Admin', note: h.note || ''
+    })),
+    ...(sh.events || []).map(ev => ({
+      source: 'Shipment', title: ev.status || 'Shipment Update', at: ev.at, by: ev.by || 'Admin', note: ev.note || ''
+    }))
+  ].sort((a, b) => {
+    const ta = toDate(a.at)?.getTime() || 0;
+    const tb = toDate(b.at)?.getTime() || 0;
+    return tb - ta;
   });
+
+  let draftCtl = null;
 
   app.openDrawer({
     title: `Order #${order.orderNumber || order.id}`,
-    subtitle: `Placed ${fmtDate(order.createdAt || order.createdAtMs, true)} · ${order.status || 'Pending'}`,
+    subtitle: `Placed ${fmtDate(order.createdAt || order.createdAtMs, true)} · ${st}`,
     size: 'lg',
     body: `
-      <div class="btn-row mb-3">
+      ${stepperHtml}
+      ${nextActionHtml}
+
+      <div class="btn-row mb-3" style="flex-wrap:wrap">
         <button class="btn btn-sm btn-secondary" data-print="Order Invoice">${icon('printer', 14)} Invoice</button>
         <button class="btn btn-sm btn-secondary" data-print="Customer Receipt">Receipt</button>
         <button class="btn btn-sm btn-secondary" data-print="Packing Slip">Packing Slip</button>
@@ -842,7 +1674,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         ${waShip ? `<a class="btn btn-sm btn-ghost" href="${esc(waShip)}" target="_blank" rel="noopener">WhatsApp Track</a>` : ''}
       </div>
 
-      ${order.cancellationRequest?.status === 'pending' ? `
+      ${flags.cancelReq ? `
         <div class="alert alert-danger">
           <strong>Customer Cancellation Request:</strong> ${esc(order.cancellationRequest.reason || 'No reason provided')}
         </div>` : ''}
@@ -850,8 +1682,18 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
       <div class="kv-grid mb-4">
         <div><span>Customer</span><strong>${esc(order.customerName || addr.name || '—')}</strong><div class="text-xs text-muted">${esc(order.customerPhone || addr.phone || '')} · ${esc(order.customerEmail || '')}</div></div>
         <div><span>Delivery Address</span>${esc([addr.line1, addr.line2, addr.city, addr.state, addr.pincode].filter(Boolean).join(', ') || '—')}</div>
-        <div><span>Payment</span><strong>${esc(order.paymentMethod || 'COD')}</strong> · <span class="badge ${badgeClassForStatus(order.paymentStatus)}">${esc(order.paymentStatus || 'Pending')}</span>${order.utr ? `<div class="mono text-xs mt-1">UTR: ${esc(order.utr)}</div>` : ''}</div>
-        <div><span>Shipment</span>${order.shipment?.courier ? `<strong>${esc(order.shipment.courier)}</strong> (${esc(order.shipment.trackingNumber || '—')})` : 'Not assigned yet'}</div>
+        <div>
+          <span>Payment</span>
+          <strong>${esc(order.paymentMethod || 'COD')}</strong> · <span class="badge ${order.paymentVerified ? 'badge-success' : badgeClassForStatus(order.paymentStatus)}">${esc(order.paymentStatus || 'Pending')}</span>
+          ${order.utr ? `<div class="mono text-xs mt-1">UTR: ${esc(order.utr)}</div>` : ''}
+          ${unpaidCod ? `<div><span class="cod-amount-pill">COD Collect: ${esc(fmtMoney(codAmt))}</span></div>` : ''}
+        </div>
+        <div>
+          <span>Shipment</span>
+          ${sh.courier
+            ? `<strong>${esc(sh.courier)}</strong>${local ? (sh.riderNote ? `<div class="text-xs text-muted mt-1">${esc(sh.riderNote)}</div>` : '') : (sh.trackingUrl ? ` (<a href="${esc(safeUrl(sh.trackingUrl))}" target="_blank" rel="noopener" style="color:var(--info);text-decoration:underline">${esc(sh.trackingNumber || 'Track')}</a>)` : (sh.trackingNumber ? ` (<span class="mono">${esc(sh.trackingNumber)}</span>)` : ''))}<div class="text-xs text-muted mt-1">${esc(sh.status || st)}${sh.expectedDeliveryDate ? ` · ETA ${esc(fmtDate(sh.expectedDeliveryDate))}` : ''}</div>`
+            : 'Not dispatched yet'}
+        </div>
       </div>
 
       <h3 style="margin:0 0 8px;font-size:13.5px">Order Items</h3>
@@ -866,7 +1708,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
                 <td class="text-sm">${esc(it.size || '—')} / ${esc(it.colour || '—')}</td>
                 <td class="num">${active}${it.cancelledQty ? `<div class="text-xs text-danger">${it.cancelledQty} cancelled</div>` : ''}</td>
                 <td class="num">${esc(fmtMoney(it.unitPrice ?? it.price ?? 0))}</td>
-                <td class="text-right">${active > 0 && order.status !== 'Cancelled' ? `<button class="btn btn-sm btn-danger-outline" data-pcancel="${idx}">Cancel qty</button>` : '—'}</td>
+                <td class="text-right">${active > 0 && st !== 'Cancelled' ? `<button class="btn btn-sm btn-danger-outline" data-pcancel="${idx}">Cancel qty</button>` : '—'}</td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -880,7 +1722,16 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         <div><span>Total</span><strong style="font-size:15px">${esc(fmtMoney(order.total || 0))}</strong>${order.refundedAmount ? ` <span class="text-danger text-xs">(Refunded ${esc(fmtMoney(order.refundedAmount))})</span>` : ''}</div>
       </div>
 
-      <!-- Status Update -->
+      ${(linkedReturns.length || linkedRefunds.length) ? `
+        <div class="panel mb-3">
+          <div class="panel-header"><h3>Linked Returns (${linkedReturns.length}) &amp; Refunds (${linkedRefunds.length})</h3></div>
+          <div class="panel-body" style="display:grid;gap:8px">
+            ${linkedReturns.map(r => `<div class="shipment-event-item"><strong>${esc(r.type || 'Return')}</strong> — <span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status)}</span> · ${esc(r.productTitle || 'Item')} (${esc(r.size || '—')}) × ${r.quantity || 1} ${r.restocked ? '<span class="badge badge-success">Restocked</span>' : ''}</div>`).join('')}
+            ${linkedRefunds.map(r => `<div class="shipment-event-item"><strong>Refund ${esc(fmtMoney(r.amount || 0))}</strong> — <span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status)}</span> · ${esc(r.method || 'UPI')} ${r.reference ? `<span class="mono text-xs">(${esc(r.reference)})</span>` : ''}</div>`).join('')}
+          </div>
+        </div>` : ''}
+
+      <!-- Manual Status Override -->
       <div class="panel mb-3">
         <div class="panel-header"><h3>Update Order Status</h3></div>
         <div class="panel-body">
@@ -888,7 +1739,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
             <div class="field mb-2">
               <label>Order Status</label>
               <select id="od-status">
-                ${['Pending','Confirmed','Shipped','Delivered','Cancelled'].map(s => `<option ${order.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                ${['Pending','Confirmed','Shipped','Delivered','Cancelled'].map(s => `<option ${st === s ? 'selected' : ''}>${s}</option>`).join('')}
               </select>
             </div>
             <div class="field mb-2">
@@ -900,7 +1751,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
             <input type="checkbox" id="od-restock" ${order.stockRestored ? 'disabled' : 'checked'} />
             <span>${order.stockRestored ? 'Stock already restored for this order (duplicate restock blocked)' : 'Restore inventory if changing status to Cancelled'}</span>
           </label>
-          ${String(order.paymentMethod || '').toUpperCase() === 'COD' && !order.paymentVerified && String(order.paymentStatus || '').toLowerCase() !== 'paid' ? `
+          ${unpaidCod ? `
             <label class="checkbox-label mb-3">
               <input type="checkbox" id="od-cod-paid" checked />
               <span>Mark COD payment as <strong>Paid / Collected</strong> when setting status to <strong>Delivered</strong></span>
@@ -917,7 +1768,9 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
             <div class="field"><label>Recipient Name</label><input id="od-name" type="text" value="${esc(addr.name || order.customerName || '')}" /></div>
             <div class="field"><label>Phone</label><input id="od-phone" type="tel" value="${esc(addr.phone || order.customerPhone || '')}" /></div>
             <div class="field col-span-2"><label>Address Line 1</label><input id="od-line1" type="text" value="${esc(addr.line1 || '')}" /></div>
+            <div class="field col-span-2"><label>Address Line 2 (Landmark / Apt)</label><input id="od-line2" type="text" value="${esc(addr.line2 || '')}" /></div>
             <div class="field"><label>City</label><input id="od-city" type="text" value="${esc(addr.city || '')}" /></div>
+            <div class="field"><label>State</label><input id="od-state" type="text" value="${esc(addr.state || '')}" /></div>
             <div class="field"><label>PIN Code</label><input id="od-pin" type="text" value="${esc(addr.pincode || '')}" /></div>
             <div class="field col-span-2"><label>Internal Admin Notes (Private)</label><textarea id="od-notes" rows="2">${esc(order.adminNotes || '')}</textarea></div>
           </div>
@@ -925,15 +1778,15 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         </div>
       </div>
 
-      <!-- Timeline -->
-      <h3 style="margin:14px 0 8px;font-size:13.5px">Order Timeline &amp; Audit History</h3>
+      <!-- Unified Timeline -->
+      <h3 style="margin:14px 0 8px;font-size:13.5px">Order &amp; Shipment Timeline</h3>
       <div class="timeline">
-        ${(order.statusHistory || [{ status: order.status || 'Pending', at: order.createdAt || order.createdAtMs, by: 'System' }])
-          .slice().reverse().map(h => `
-            <div class="timeline-item">
-              <strong>${esc(h.status || h.action)}</strong> — <span class="text-muted">${esc(fmtDate(h.at, true))} · ${esc(h.by || 'Admin')}</span>
-              ${h.note ? `<div class="text-xs text-secondary">${esc(h.note)}</div>` : ''}
-            </div>`).join('')}
+        ${mergedEvents.map(h => `
+          <div class="timeline-item">
+            <span class="flag-chip ${h.source === 'Shipment' ? 'info' : ''}" style="margin-right:4px">${esc(h.source)}</span>
+            <strong>${esc(h.title)}</strong> — <span class="text-muted">${esc(fmtDate(h.at, true))} · ${esc(h.by)}</span>
+            ${h.note ? `<div class="text-xs text-secondary">${esc(h.note)}</div>` : ''}
+          </div>`).join('')}
       </div>
     `,
     onMount: (body) => {
@@ -941,28 +1794,123 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         btn.onclick = () => app.printDocument(btn.dataset.print, order);
       });
 
+      // Next-action handlers
+      body.querySelector('#na-upi-ok')?.addEventListener('click', () => openInlineUpiVerifyModal(order, true, app, reopen));
+      body.querySelector('#na-upi-no')?.addEventListener('click', () => openInlineUpiVerifyModal(order, false, app, reopen));
+      body.querySelector('#na-confirm-force')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const ok = await app.confirmDialog({ title: 'Confirm without UPI verification?', message: 'This order still has an unverified UPI payment. Confirm only if you already verified the funds.', confirmText: 'Confirm Anyway' });
+        if (!ok) return;
+        app.withBtnLoading(btn, async () => {
+          try { await confirmSingleOrder(order, app); await app.refresh(['orders']); app.toast('Order confirmed.', 'success'); reopen(); }
+          catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Confirming…');
+      });
+      body.querySelector('#na-confirm')?.addEventListener('click', (e) => app.withBtnLoading(e.currentTarget, async () => {
+        try { await confirmSingleOrder(order, app); await app.refresh(['orders']); app.toast('Order confirmed.', 'success'); reopen(); }
+        catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Confirming…'));
+
+      if (hasInlineDispatch) {
+        const dispForm = body.querySelector('#od-disp-form');
+        bindCourierFieldToggles(dispForm, 'od-sh');
+        draftCtl = app.attachFormDraft(dispForm, {
+          key: `dispatch:${order.id}`,
+          bannerHost: body.querySelector('#od-disp-draft'),
+          saveBtn: body.querySelector('#na-disp-draft'),
+          getData: () => ({
+            courier: dispForm.querySelector('#od-sh-courier').value,
+            courierCustom: dispForm.querySelector('#od-sh-courier-custom')?.value || '',
+            awb: dispForm.querySelector('#od-sh-awb')?.value || '',
+            url: dispForm.querySelector('#od-sh-url')?.value || '',
+            rider: dispForm.querySelector('#od-sh-rider')?.value || '',
+            cod: dispForm.querySelector('#od-sh-cod')?.value ?? '',
+            date: dispForm.querySelector('#od-sh-date').value,
+            eta: dispForm.querySelector('#od-sh-eta').value,
+            notes: dispForm.querySelector('#od-sh-notes').value
+          }),
+          applyData: (d) => {
+            if (d.courier) { dispForm.querySelector('#od-sh-courier').value = d.courier; bindCourierFieldToggles(dispForm, 'od-sh'); }
+            if (dispForm.querySelector('#od-sh-courier-custom')) dispForm.querySelector('#od-sh-courier-custom').value = d.courierCustom || '';
+            if (dispForm.querySelector('#od-sh-awb')) dispForm.querySelector('#od-sh-awb').value = d.awb || '';
+            if (dispForm.querySelector('#od-sh-url')) dispForm.querySelector('#od-sh-url').value = d.url || '';
+            if (dispForm.querySelector('#od-sh-rider')) dispForm.querySelector('#od-sh-rider').value = d.rider || '';
+            if (dispForm.querySelector('#od-sh-cod') && d.cod !== '') dispForm.querySelector('#od-sh-cod').value = d.cod;
+            if (d.date) dispForm.querySelector('#od-sh-date').value = d.date;
+            dispForm.querySelector('#od-sh-eta').value = d.eta || '';
+            dispForm.querySelector('#od-sh-notes').value = d.notes || '';
+          }
+        });
+
+        body.querySelector('#na-dispatch').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const shipment = readCourierFields(dispForm, 'od-sh', order, 'Shipped');
+          if (!shipment.courier) return app.toast('Enter the courier name.', 'warning');
+          try {
+            await saveDispatchUpdate(order, shipment, { markShipped: true }, app);
+            draftCtl?.clear();
+            await app.refresh(['orders']);
+            app.toast('Order dispatched & marked Shipped!', 'success');
+            reopen();
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Dispatching…');
+      }
+
+      body.querySelector('#na-delivered')?.addEventListener('click', () => openMarkDeliveredModal(order, app, reopen));
+      body.querySelector('#na-edit-ship')?.addEventListener('click', () => openDispatchModal(order, app, reopen));
+      body.querySelector('#na-failed')?.addEventListener('click', () => openFailedAttemptModal(order, app, reopen));
+      body.querySelector('#na-rto')?.addEventListener('click', () => openRtoModal(order, app, reopen));
+      body.querySelector('#na-cod-paid')?.addEventListener('click', (e) => app.withBtnLoading(e.currentTarget, async () => {
+        try {
+          const nowIso = new Date().toISOString();
+          const history = [...(order.statusHistory || []), {
+            action: 'COD Payment Collected', status: 'Paid', at: nowIso, by: state.admin.email, note: `Collected ${fmtMoney(codAmt)}`
+          }];
+          await updateDoc(doc(db, COLLECTIONS.orders, order.id), {
+            paymentStatus: 'Paid', paymentVerified: true, paymentCollectedAt: serverTimestamp(),
+            paymentVerifiedAt: serverTimestamp(), paymentVerifiedBy: state.admin.email,
+            paymentVerificationNote: `Collected ${fmtMoney(codAmt)}`, statusHistory: history, updatedAt: serverTimestamp()
+          });
+          await app.log('COD_PAYMENT_VERIFIED', 'order', order.id, `COD marked Paid (${fmtMoney(codAmt)})`);
+          await app.refresh(['orders']);
+          app.toast('COD payment marked Paid.', 'success');
+          reopen();
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Updating…'));
+
       body.querySelector('#od-save-status').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
         const nextStatus = body.querySelector('#od-status').value;
         const note = body.querySelector('#od-status-note').value.trim();
         const shouldRestock = body.querySelector('#od-restock').checked;
         const markCodPaid = body.querySelector('#od-cod-paid')?.checked;
-        if (nextStatus === 'Cancelled' && !note) {
-          return app.toast('Please enter a cancellation reason.', 'warning');
+        if (nextStatus === 'Cancelled' && !note) return app.toast('Please enter a cancellation reason.', 'warning');
+        if (nextStatus === 'Confirmed' && flags.unverifiedUpi) {
+          const ok = await app.confirmDialog({ title: 'Unverified UPI payment', message: 'Confirm this order anyway without verifying the UPI UTR?', confirmText: 'Confirm Anyway' });
+          if (!ok) return;
         }
         try {
+          const nowIso = new Date().toISOString();
           const history = [...(order.statusHistory || []), {
-            status: nextStatus, at: new Date().toISOString(), by: state.admin.email, note
+            status: nextStatus, at: nowIso, by: state.admin.email, note
           }];
           const updates = { status: nextStatus, statusHistory: history, updatedAt: serverTimestamp() };
 
-          if (nextStatus === 'Delivered' && markCodPaid && String(order.paymentMethod || '').toUpperCase() === 'COD' && !order.paymentVerified) {
+          if (nextStatus === 'Confirmed' && !order.confirmedAt) updates.confirmedAt = serverTimestamp();
+          if (nextStatus === 'Shipped' && !order.shippedAt) updates.shippedAt = serverTimestamp();
+          if (nextStatus === 'Delivered') {
+            updates.deliveredAt = order.deliveredAt || serverTimestamp();
+            if (order.shipment) {
+              updates.shipment = { ...order.shipment, status: 'Delivered', updatedAt: nowIso };
+            }
+          }
+
+          if (nextStatus === 'Delivered' && markCodPaid && unpaidCod) {
             updates.paymentStatus = 'Paid';
             updates.paymentVerified = true;
             updates.paymentCollectedAt = serverTimestamp();
             updates.paymentVerifiedAt = serverTimestamp();
             updates.paymentVerifiedBy = state.admin.email;
             updates.paymentVerificationNote = note || 'COD collected on delivery';
-            history.push({ action: 'COD Payment Collected', status: 'Paid', at: new Date().toISOString(), by: state.admin.email, note: updates.paymentVerificationNote });
+            history.push({ action: 'COD Payment Collected', status: 'Paid', at: nowIso, by: state.admin.email, note: updates.paymentVerificationNote });
           }
 
           if (nextStatus === 'Cancelled') {
@@ -1003,7 +1951,9 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
           name: body.querySelector('#od-name').value.trim(),
           phone: body.querySelector('#od-phone').value.trim(),
           line1: body.querySelector('#od-line1').value.trim(),
+          line2: body.querySelector('#od-line2').value.trim(),
           city: body.querySelector('#od-city').value.trim(),
+          state: body.querySelector('#od-state').value.trim(),
           pincode: body.querySelector('#od-pin').value.trim()
         };
         const adminNotes = body.querySelector('#od-notes').value.trim();
@@ -1018,7 +1968,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
           await app.log('ORDER_EDITED', 'order', order.id, 'Updated delivery details / internal notes', addr, nextAddr);
           await app.refresh(['orders']);
           app.toast('Delivery details saved with audit history.', 'success');
-          onChanged();
+          reopen();
         } catch (err) {
           app.toast(friendlyFirebaseError(err), 'error');
         }
@@ -1029,9 +1979,11 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
           const idx = Number(btn.dataset.pcancel);
           const item = order.items[idx];
           const maxCancel = Math.max(0, Number(item.quantity || 0) - Number(item.cancelledQty || 0));
+          const hasAdjustWarning = Boolean(order.couponCode || Number(order.discount || 0) > 0 || Number(order.shippingFee || 0) === 0);
           app.openModal({
             title: `Partial Cancel: ${item.title || 'Item'}`,
             body: `
+              ${hasAdjustWarning ? `<div class="alert alert-warning text-xs">Note: This order has ${order.couponCode ? `coupon <strong>${esc(order.couponCode)}</strong>` : 'discount/free shipping'} applied. Verify final total &amp; COD collection amount after cancelling.</div>` : ''}
               <div class="field"><label>Quantity to Cancel (max ${maxCancel})</label><input id="pc-qty" type="number" min="1" max="${maxCancel}" value="1" /></div>
               <div class="field"><label>Mandatory Reason</label><input id="pc-reason" type="text" placeholder="e.g. Customer requested size removed" /></div>
               <label class="checkbox-label"><input type="checkbox" id="pc-restock" checked /><span>Restore cancelled quantity to inventory</span></label>
@@ -1050,7 +2002,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
                   const newSubtotal = nextItems.reduce((s, x) => s + Math.max(0, Number(x.quantity || 0) - Number(x.cancelledQty || 0)) * Number(x.unitPrice ?? x.price ?? 0), 0);
                   const newTotal = Math.max(0, newSubtotal - Number(order.discount || 0) + Number(order.shippingFee || 0));
                   const history = [...(order.statusHistory || []), {
-                    action: 'Partial Cancellation', status: order.status, at: new Date().toISOString(), by: state.admin.email,
+                    action: 'Partial Cancellation', status: st, at: new Date().toISOString(), by: state.admin.email,
                     note: `Cancelled ${qty}× ${item.title} (${item.size}). Reason: ${reason}`
                   }];
                   if (restock && item.productId && item.size) {
@@ -1076,7 +2028,8 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
           });
         };
       });
-    }
+    },
+    onClose: () => draftCtl?.destroy()
   });
 }
 
@@ -1340,104 +2293,194 @@ export async function renderPayments(root, { app }) {
 // ============================================================================
 // 4. SHIPMENTS & TRACKING (Kebab + Draft + Loading states)
 // ============================================================================
+let shipUi = { tab: 'ready', search: '', courier: '', selected: new Set() };
+
 export async function renderShipments(root, { app }) {
-  const { state } = app;
-  const activeOrders = state.cache.orders.filter(o => o.status !== 'Cancelled');
+  const { state, fmtMoney } = app;
+  const eligible = state.cache.orders.filter(o => {
+    const st = o.status || 'Pending';
+    const shSt = String(o.shipment?.status || '').toLowerCase();
+    return ['Confirmed', 'Shipped', 'Delivered'].includes(st) || shSt === 'rto' || shSt === 'delivery attempt failed';
+  });
+  const eligibleIds = new Set(eligible.map(o => o.id));
+  shipUi.selected.forEach(id => { if (!eligibleIds.has(id)) shipUi.selected.delete(id); });
+
+  const matchTab = (o, tab) => {
+    const st = o.status || 'Pending';
+    const shSt = String(o.shipment?.status || '').toLowerCase();
+    if (tab === 'ready') return st === 'Confirmed';
+    if (tab === 'in_transit') return st === 'Shipped' && shSt !== 'delivery attempt failed' && shSt !== 'rto';
+    if (tab === 'failed') return shSt === 'delivery attempt failed' || shSt === 'rto';
+    if (tab === 'delivered') return st === 'Delivered';
+    return true;
+  };
+
+  const baseFiltered = eligible.filter(o => {
+    const q = shipUi.search.trim().toLowerCase();
+    if (q) {
+      const hay = [
+        o.id, o.orderNumber, o.customerName, o.customerPhone,
+        o.shippingAddress?.city, o.shippingAddress?.pincode,
+        o.shipment?.courier, o.shipment?.trackingNumber, o.shipment?.riderNote
+      ].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (shipUi.courier) {
+      if (shipUi.courier === '__unassigned__') { if (o.shipment?.courier) return false; }
+      else if (String(o.shipment?.courier || '').toLowerCase() !== shipUi.courier.toLowerCase()) return false;
+    }
+    return true;
+  });
+
+  const tabs = [
+    { id: 'ready', label: 'Ready to Ship' },
+    { id: 'in_transit', label: 'In Transit' },
+    { id: 'failed', label: 'Failed / RTO' },
+    { id: 'delivered', label: 'Delivered' },
+    { id: 'all', label: 'All Dispatched' }
+  ];
+  const tabCounts = Object.fromEntries(tabs.map(t => [t.id, baseFiltered.filter(o => matchTab(o, t.id)).length]));
+  const rows = baseFiltered.filter(o => matchTab(o, shipUi.tab));
+  const allVisibleSelected = rows.length > 0 && rows.every(o => shipUi.selected.has(o.id));
+  const selectedOrders = eligible.filter(o => shipUi.selected.has(o.id));
+  const courierChoices = [...new Set([...COURIER_OPTIONS.filter(c => c !== 'Other'), ...eligible.map(o => o.shipment?.courier).filter(Boolean)])];
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Shipping &amp; Shipments</h2><p>Assign couriers, tracking URLs &amp; delivery attempt logs exposed to storefront customers.</p></div>
+      <div class="view-header-meta">
+        <h2>Shipments &amp; Dispatch</h2>
+        <p>Focused dispatch board for Confirmed, In-Transit, Failed/RTO &amp; Delivered orders · synced with Orders.</p>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-secondary" id="sh-export-manifest">${icon('download', 15)} Export Manifest</button>
+      </div>
     </div>
+
+    <div class="tabs">
+      ${tabs.map(t => `<button class="tab-btn ${shipUi.tab === t.id ? 'active' : ''}" data-shtab="${t.id}">${esc(t.label)} <span class="tab-count">${tabCounts[t.id]}</span></button>`).join('')}
+    </div>
+
+    ${selectedOrders.length ? `
+      <div class="bulk-bar mb-3">
+        <strong>${selectedOrders.length} selected</strong>
+        <div class="btn-row" style="flex-wrap:wrap">
+          <button class="btn btn-sm btn-secondary" id="sh-bulk-slip">${icon('clipboard', 13)} Packing Slips</button>
+          <button class="btn btn-sm btn-secondary" id="sh-bulk-label">${icon('printer', 13)} Shipping Labels</button>
+          <button class="btn btn-sm btn-secondary" id="sh-bulk-manifest">${icon('download', 13)} Manifest CSV</button>
+          <button class="btn btn-sm btn-ghost" id="sh-bulk-clear">Clear</button>
+        </div>
+      </div>` : ''}
+
     <div class="panel">
+      <div class="toolbar">
+        <div class="search-field">${icon('search', 14)}<input id="sh-search" type="search" placeholder="Order #, customer, phone, city/PIN, AWB, rider…" value="${esc(shipUi.search)}" /></div>
+        <select id="sh-courier-filter">
+          <option value="">All Couriers</option>
+          <option value="__unassigned__" ${shipUi.courier === '__unassigned__' ? 'selected' : ''}>Unassigned</option>
+          ${courierChoices.map(c => `<option value="${esc(c)}" ${shipUi.courier === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+        </select>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Order</th><th>Destination</th><th>Courier</th><th>Tracking #</th><th>Expected</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
+          <thead>
+            <tr>
+              <th style="width:36px"><input type="checkbox" id="sh-sel-all" ${allVisibleSelected ? 'checked' : ''} aria-label="Select visible shipments" /></th>
+              <th>Order</th><th>Customer / Destination</th><th>Courier</th><th>Tracking / Rider</th>
+              <th class="num">COD Collect</th><th>Attempts / ETA</th><th>Status</th><th class="text-right" style="width:56px"></th>
+            </tr>
+          </thead>
           <tbody>
-            ${activeOrders.length ? activeOrders.map(o => `
+            ${rows.length ? rows.map(o => {
+              const sh = o.shipment || {};
+              const local = isLocalDelivery(sh.courier);
+              const unpaidCod = isUnpaidCod(o);
+              const codAmt = getCodCollectionAmount(o);
+              const addr = o.shippingAddress || {};
+              const lastEv = sh.events?.length ? sh.events[sh.events.length - 1] : null;
+              const age = fmtRelativeAge(o.shippedAt || o.confirmedAt || o.createdAt || o.createdAtMs);
+              return `
               <tr>
-                <td class="mono fw-600 clickable-title" data-shord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
-                <td class="text-sm">${esc(o.shippingAddress?.city || '—')} ${esc(o.shippingAddress?.pincode || '')}</td>
-                <td>${esc(o.shipment?.courier || 'Unassigned')}</td>
-                <td class="mono text-xs">${o.shipment?.trackingUrl ? `<a href="${esc(safeUrl(o.shipment.trackingUrl))}" target="_blank" rel="noopener" style="color:var(--info);text-decoration:underline">${esc(o.shipment.trackingNumber || 'Track')}</a>` : esc(o.shipment?.trackingNumber || '—')}</td>
-                <td class="text-sm">${esc(fmtDate(o.shipment?.expectedDeliveryDate))}</td>
-                <td><span class="badge ${badgeClassForStatus(o.shipment?.status || o.status)}">${esc(o.shipment?.status || o.status)}</span></td>
+                <td><input type="checkbox" data-shsel="${esc(o.id)}" ${shipUi.selected.has(o.id) ? 'checked' : ''} aria-label="Select shipment ${esc(o.orderNumber || o.id)}" /></td>
+                <td>
+                  <strong class="mono clickable-title" data-shord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  ${age ? `<div class="text-xs text-muted">${esc(age)}</div>` : ''}
+                </td>
+                <td>
+                  <div class="fw-600">${esc(o.customerName || addr.name || 'Customer')}</div>
+                  <div class="text-xs text-muted">${esc([addr.city, addr.pincode].filter(Boolean).join(' ') || '—')}</div>
+                </td>
+                <td>${sh.courier ? `<strong>${esc(sh.courier)}</strong>` : '<span class="text-muted">Unassigned</span>'}</td>
+                <td class="text-xs">
+                  ${local
+                    ? (sh.riderNote ? `<span>${esc(sh.riderNote)}</span>` : '<span class="text-muted">Local rider</span>')
+                    : (sh.trackingUrl
+                      ? `<a href="${esc(safeUrl(sh.trackingUrl))}" target="_blank" rel="noopener" class="mono" style="color:var(--info);text-decoration:underline">${esc(sh.trackingNumber || 'Track Link')}</a>`
+                      : (sh.trackingNumber ? `<span class="mono">${esc(sh.trackingNumber)}</span>` : '—'))}
+                </td>
+                <td class="num">
+                  ${unpaidCod
+                    ? `<span class="cod-amount-pill">${esc(fmtMoney(codAmt))}</span>`
+                    : `<span class="text-xs text-muted">Prepaid</span>`}
+                </td>
+                <td class="text-xs">
+                  ${Number(sh.attempts || 0) > 0 ? `<div class="text-danger fw-600">${sh.attempts} failed attempt(s)</div>` : ''}
+                  ${sh.expectedDeliveryDate ? `<div>ETA: ${esc(fmtDate(sh.expectedDeliveryDate))}</div>` : ''}
+                  ${lastEv?.note && !sh.expectedDeliveryDate ? `<div class="text-muted truncate" style="max-width:160px">${esc(lastEv.note)}</div>` : ''}
+                  ${!sh.attempts && !sh.expectedDeliveryDate && !lastEv?.note ? '—' : ''}
+                </td>
+                <td><span class="badge ${badgeClassForStatus(sh.status || o.status)}">${esc(sh.status || o.status)}</span></td>
                 <td class="text-right">${app.renderKebabTrigger(`ship:${o.id}`)}</td>
-              </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No active orders</strong></div></td></tr>`}
+              </tr>`;
+            }).join('') : `<tr><td colspan="9"><div class="empty-state"><strong>No shipments in this tab</strong><p>Confirmed orders move here automatically for dispatch and tracking.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
     </div>
   `;
 
+  root.querySelectorAll('[data-shtab]').forEach(b => b.onclick = () => { shipUi.tab = b.dataset.shtab; renderShipments(root, { app }); });
+  root.querySelector('#sh-search').oninput = debounce((e) => { shipUi.search = e.target.value; renderShipments(root, { app }); }, 200);
+  root.querySelector('#sh-courier-filter').onchange = (e) => { shipUi.courier = e.target.value; renderShipments(root, { app }); };
+  root.querySelector('#sh-export-manifest').onclick = () => exportCourierManifestCsv(rows, app);
+
+  root.querySelector('#sh-sel-all').onchange = (e) => {
+    rows.forEach(o => e.target.checked ? shipUi.selected.add(o.id) : shipUi.selected.delete(o.id));
+    renderShipments(root, { app });
+  };
+  root.querySelectorAll('[data-shsel]').forEach(cb => cb.onchange = () => {
+    cb.checked ? shipUi.selected.add(cb.dataset.shsel) : shipUi.selected.delete(cb.dataset.shsel);
+    renderShipments(root, { app });
+  });
+  root.querySelector('#sh-bulk-clear')?.addEventListener('click', () => { shipUi.selected.clear(); renderShipments(root, { app }); });
+  root.querySelector('#sh-bulk-slip')?.addEventListener('click', () => app.printDocumentsBatch('Packing Slip', selectedOrders));
+  root.querySelector('#sh-bulk-label')?.addEventListener('click', () => app.printDocumentsBatch('Shipping Label', selectedOrders));
+  root.querySelector('#sh-bulk-manifest')?.addEventListener('click', () => exportCourierManifestCsv(selectedOrders, app));
+
   root.querySelectorAll('[data-shord]').forEach(el => el.onclick = () => openOrderDrawer(el.dataset.shord, app, () => renderShipments(root, { app })));
 
-  const openShipModal = (o) => {
-    const sh = o.shipment || {};
-    let draftCtl = null;
-    app.openModal({
-      title: `Shipment — #${o.orderNumber || o.id}`,
-      body: `
-        <div id="sh-draft-slot"></div>
-        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
-        <div class="form-grid">
-          <div class="field"><label>Courier Name</label><input id="sh-courier" type="text" value="${esc(sh.courier || '')}" placeholder="Delhivery / BlueDart / DTDC" /></div>
-          <div class="field"><label>Tracking / AWB Number</label><input id="sh-awb" type="text" value="${esc(sh.trackingNumber || '')}" /></div>
-          <div class="field col-span-2"><label>Tracking URL</label><input id="sh-url" type="url" value="${esc(sh.trackingUrl || '')}" placeholder="https://..." /></div>
-          <div class="field"><label>Shipping Date</label><input id="sh-date" type="date" value="${esc(toInputDate(sh.shippingDate))}" /></div>
-          <div class="field"><label>Expected Delivery</label><input id="sh-eta" type="date" value="${esc(toInputDate(sh.expectedDeliveryDate))}" /></div>
-          <div class="field"><label>Shipment Status</label><select id="sh-status">${['Packed','Shipped','In Transit','Out for Delivery','Delivery Attempt Failed','Delivered','RTO'].map(s => `<option ${sh.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-          <div class="field"><label>Delivery Attempts</label><input id="sh-attempts" type="number" min="0" value="${Number(sh.attempts || 0)}" /></div>
-          <div class="field col-span-2"><label>Delivery Notes</label><textarea id="sh-notes" rows="2">${esc(sh.notes || '')}</textarea></div>
-        </div>
-        <label class="checkbox-label"><input type="checkbox" id="sh-mark-order" ${o.status === 'Confirmed' ? 'checked' : ''} /><span>Also mark order status as Shipped</span></label>
-      `,
-      footer: `<button type="button" class="btn btn-secondary" id="sh-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="sh-cancel">Cancel</button><button class="btn btn-primary" id="sh-save">Save Shipment</button>`,
-      onMount: (mb, mf) => {
-        draftCtl = app.attachFormDraft(mb, {
-          key: `shipment:${o.id}`, bannerHost: mb.querySelector('#sh-draft-slot'), saveBtn: mf.querySelector('#sh-draft'),
-          getData: () => ({ courier: mb.querySelector('#sh-courier').value, awb: mb.querySelector('#sh-awb').value, url: mb.querySelector('#sh-url').value, date: mb.querySelector('#sh-date').value, eta: mb.querySelector('#sh-eta').value, status: mb.querySelector('#sh-status').value, attempts: mb.querySelector('#sh-attempts').value, notes: mb.querySelector('#sh-notes').value }),
-          applyData: (d) => { mb.querySelector('#sh-courier').value = d.courier || ''; mb.querySelector('#sh-awb').value = d.awb || ''; mb.querySelector('#sh-url').value = d.url || ''; mb.querySelector('#sh-date').value = d.date || ''; mb.querySelector('#sh-eta').value = d.eta || ''; if (d.status) mb.querySelector('#sh-status').value = d.status; mb.querySelector('#sh-attempts').value = d.attempts ?? 0; mb.querySelector('#sh-notes').value = d.notes || ''; }
-        });
-        mf.querySelector('#sh-cancel').onclick = app.closeModal;
-        mf.querySelector('#sh-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
-          const shipment = {
-            courier: mb.querySelector('#sh-courier').value.trim(),
-            trackingNumber: mb.querySelector('#sh-awb').value.trim(),
-            trackingUrl: mb.querySelector('#sh-url').value.trim(),
-            shippingDate: mb.querySelector('#sh-date').value || '',
-            expectedDeliveryDate: mb.querySelector('#sh-eta').value || '',
-            status: mb.querySelector('#sh-status').value,
-            attempts: Number(mb.querySelector('#sh-attempts').value || 0),
-            notes: mb.querySelector('#sh-notes').value.trim(),
-            updatedAt: new Date().toISOString()
-          };
-          const updates = { shipment, updatedAt: serverTimestamp() };
-          if (mb.querySelector('#sh-mark-order').checked && o.status !== 'Delivered') {
-            updates.status = 'Shipped';
-            updates.statusHistory = [...(o.statusHistory || []), { status: 'Shipped', at: new Date().toISOString(), by: state.admin.email, note: `${shipment.courier} ${shipment.trackingNumber}` }];
-          }
-          try {
-            await updateDoc(doc(db, COLLECTIONS.orders, o.id), updates);
-            draftCtl?.clear();
-            await app.log('SHIPMENT_UPDATED', 'order', o.id, `Shipment updated: ${shipment.courier} ${shipment.trackingNumber}`, sh, shipment);
-            await app.refresh(['orders']);
-            app.closeModal();
-            app.toast('Shipment details updated & synced.', 'success');
-            renderShipments(root, { app });
-          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        }, 'Saving…');
-      },
-      onClose: () => draftCtl?.destroy()
-    });
-  };
-
   app.bindKebabMenus(root, (key) => {
-    const o = state.cache.orders.find(x => x.id === key.replace('ship:', ''));
+    const o = eligible.find(x => x.id === key.replace('ship:', ''));
     if (!o) return [];
+    const st = o.status || 'Pending';
+    const shSt = String(o.shipment?.status || '').toLowerCase();
+    const waShip = o.shipment?.courier ? buildShippedWaUrl(o, app) : '';
+    const waFailed = app.buildWhatsAppUrl(o.customerPhone || o.shippingAddress?.phone, 'deliveryFailed', {
+      customerName: o.customerName || o.shippingAddress?.name || 'Customer',
+      orderId: o.orderNumber || o.id,
+      reason: o.shipment?.events?.slice().reverse().find(ev => ev.status === 'Delivery Attempt Failed')?.note || 'delivery attempt unsuccessful'
+    }, WA_TPL_FAILED);
     return [
-      { label: 'Update Shipment', icon: 'truck', onClick: () => openShipModal(o) },
+      { label: st === 'Confirmed' ? 'Dispatch / Assign Courier' : 'Update Shipment', icon: 'truck', onClick: () => openDispatchModal(o, app, () => renderShipments(root, { app })) },
+      ...(st === 'Shipped' ? [{ label: 'Mark Delivered', icon: 'check', variant: 'success', onClick: () => openMarkDeliveredModal(o, app, () => renderShipments(root, { app })) }] : []),
+      ...(st === 'Shipped' ? [{ label: 'Log Failed Attempt', icon: 'alertTriangle', variant: 'danger', onClick: () => openFailedAttemptModal(o, app, () => renderShipments(root, { app })) }] : []),
+      ...(st === 'Shipped' && shSt !== 'rto' ? [{ label: 'Mark RTO', icon: 'repeat', variant: 'danger', onClick: () => openRtoModal(o, app, () => renderShipments(root, { app })) }] : []),
+      { separator: true },
       { label: 'Manage Order', icon: 'eye', onClick: () => openOrderDrawer(o.id, app, () => renderShipments(root, { app })) },
-      { label: 'Print Shipping Label', icon: 'printer', onClick: () => app.printDocument('Shipping Label', o) }
+      { label: 'Print Packing Slip', icon: 'clipboard', onClick: () => app.printDocument('Packing Slip', o) },
+      { label: 'Print Shipping Label', icon: 'printer', onClick: () => app.printDocument('Shipping Label', o) },
+      ...(waShip || (shSt === 'delivery attempt failed' && waFailed) ? [{ separator: true }] : []),
+      ...(waShip ? [{ label: 'WhatsApp Tracking', icon: 'message', href: waShip }] : []),
+      ...(shSt === 'delivery attempt failed' && waFailed ? [{ label: 'WhatsApp Retry', icon: 'message', href: waFailed }] : [])
     ];
   });
 }

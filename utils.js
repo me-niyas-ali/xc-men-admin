@@ -114,9 +114,32 @@ export function badgeClassForStatus(status) {
   const s = String(status || '').toLowerCase();
   if (['delivered', 'completed', 'approved', 'verified', 'active', 'received', 'resolved', 'paid', 'collected'].includes(s)) return 'badge-success';
   if (['pending', 'requested', 'awaiting verification', 'pending collection', 'partially received', 'waiting for customer', 'inspection', 'processing', 'ordered', 'low stock'].includes(s)) return 'badge-warning';
-  if (['cancelled', 'rejected', 'out of stock', 'failed', 'inactive', 'closed'].includes(s)) return 'badge-danger';
-  if (['confirmed', 'shipped', 'return in transit', 'exchange processing', 'refund processing', 'in progress', 'open'].includes(s)) return 'badge-info';
+  if (['cancelled', 'rejected', 'out of stock', 'failed', 'inactive', 'closed', 'delivery attempt failed', 'rto'].includes(s)) return 'badge-danger';
+  if (['confirmed', 'shipped', 'in transit', 'out for delivery', 'return in transit', 'exchange processing', 'refund processing', 'in progress', 'open'].includes(s)) return 'badge-info';
   return '';
+}
+
+export const COURIER_OPTIONS = ['Delhivery', 'DTDC', 'India Post', 'Local Delivery', 'Other'];
+
+export function isLocalDelivery(courier) {
+  return String(courier || '').trim().toLowerCase() === 'local delivery';
+}
+
+export function fmtRelativeAge(val) {
+  if (!val) return '';
+  const d = val instanceof Date ? val : (typeof val?.toDate === 'function' ? val.toDate() : new Date(val?.seconds ? val.seconds * 1000 : val));
+  if (isNaN(d.getTime())) return '';
+  const diffMs = Date.now() - d.getTime();
+  if (diffMs < 0) return 'just now';
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  const months = Math.floor(days / 30);
+  return `${months}mo ago`;
 }
 
 // ---------- Size System Presets & Canonical Ordering (XS → 3XL) ----------
@@ -300,6 +323,7 @@ const ICON_PATHS = {
   moreVertical: '<circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none"/>',
   eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
   save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
+  alertTriangle: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
 };
 
