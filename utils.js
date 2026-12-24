@@ -76,10 +76,10 @@ export function slugify(text) {
 }
 
 export function generateSku(styleCode, colour, size) {
-  const st = String(styleCode || 'XC000').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'XC000';
-  const co = String(colour || 'STD').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'STD';
-  const sz = String(size || 'FS').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'FS';
-  return `XC-${st}-${co}-${sz}`;
+  const st = String(styleCode || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const co = String(colour || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const sz = String(size || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return `${st || 'STYLE'}${co || 'STD'}${sz || 'FS'}`;
 }
 
 export function generateOrderId() {
@@ -112,14 +112,14 @@ export function debounce(fn, ms = 220) {
 
 export function badgeClassForStatus(status) {
   const s = String(status || '').toLowerCase();
-  if (['delivered', 'completed', 'approved', 'verified', 'active', 'received', 'resolved', 'paid'].includes(s)) return 'badge-success';
-  if (['pending', 'requested', 'awaiting verification', 'partially received', 'waiting for customer', 'inspection', 'processing', 'ordered', 'low stock'].includes(s)) return 'badge-warning';
+  if (['delivered', 'completed', 'approved', 'verified', 'active', 'received', 'resolved', 'paid', 'collected'].includes(s)) return 'badge-success';
+  if (['pending', 'requested', 'awaiting verification', 'pending collection', 'partially received', 'waiting for customer', 'inspection', 'processing', 'ordered', 'low stock'].includes(s)) return 'badge-warning';
   if (['cancelled', 'rejected', 'out of stock', 'failed', 'inactive', 'closed'].includes(s)) return 'badge-danger';
   if (['confirmed', 'shipped', 'return in transit', 'exchange processing', 'refund processing', 'in progress', 'open'].includes(s)) return 'badge-info';
   return '';
 }
 
-// ---------- Size System Presets ----------
+// ---------- Size System Presets & Canonical Ordering (XS → 3XL) ----------
 export const SIZE_SYSTEMS = {
   Alpha: ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
   Waist: ['28', '30', '32', '34', '36', '38', '40'],
@@ -127,6 +127,131 @@ export const SIZE_SYSTEMS = {
   'Free Size': ['FS'],
   Custom: []
 };
+
+const ALPHA_RANK = {
+  'XXS': 0, '2XS': 0,
+  'XS': 1,
+  'S': 2,
+  'M': 3,
+  'L': 4,
+  'XL': 5,
+  'XXL': 6, '2XL': 6,
+  'XXXL': 7, '3XL': 7,
+  '4XL': 8, 'XXXXL': 8,
+  '5XL': 9
+};
+
+export function sizeRank(sz) {
+  const s = String(sz || '').trim().toUpperCase();
+  if (s in ALPHA_RANK) return ALPHA_RANK[s];
+  if (/^\d+(\.\d+)?$/.test(s)) return 100 + Number(s);
+  if (s === 'FS' || s === 'FREE' || s === 'FREE SIZE' || s === 'ONE SIZE') return 500;
+  return 600;
+}
+
+export function sortSizes(sizes) {
+  return [...sizes].sort((a, b) => {
+    const ra = sizeRank(a);
+    const rb = sizeRank(b);
+    if (ra !== rb) return ra - rb;
+    return String(a).localeCompare(String(b));
+  });
+}
+
+export function sortSizeEntries(obj) {
+  const entries = Object.entries(obj || {});
+  return entries.sort(([a], [b]) => {
+    const ra = sizeRank(a);
+    const rb = sizeRank(b);
+    if (ra !== rb) return ra - rb;
+    return String(a).localeCompare(String(b));
+  });
+}
+
+// ---------- Curated Menswear Color Picker Presets ----------
+export const MENSWEAR_COLORS = [
+  { name: 'Black', hex: '#141619' },
+  { name: 'White', hex: '#f8f9fa' },
+  { name: 'Off White', hex: '#f1ede4' },
+  { name: 'Charcoal', hex: '#3b3f46' },
+  { name: 'Grey', hex: '#8b929a' },
+  { name: 'Navy', hex: '#1b2a4a' },
+  { name: 'Royal Blue', hex: '#1e4fa3' },
+  { name: 'Sky Blue', hex: '#7ba7d7' },
+  { name: 'Olive', hex: '#55603e' },
+  { name: 'Forest Green', hex: '#234232' },
+  { name: 'Sage', hex: '#8fa088' },
+  { name: 'Beige', hex: '#d8c8b0' },
+  { name: 'Khaki', hex: '#b59f7a' },
+  { name: 'Brown', hex: '#5c3c28' },
+  { name: 'Maroon', hex: '#631d28' },
+  { name: 'Burgundy', hex: '#4f1727' },
+  { name: 'Rust', hex: '#a44a2a' },
+  { name: 'Mustard', hex: '#c89228' }
+];
+
+// ---------- LocalStorage Draft Engine ----------
+const DRAFT_PREFIX = 'xcmen_draft:';
+export const draftStore = {
+  save(key, data) {
+    try {
+      const payload = { data, savedAt: Date.now() };
+      localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify(payload));
+      return payload;
+    } catch {
+      return null;
+    }
+  },
+  load(key) {
+    try {
+      const raw = localStorage.getItem(DRAFT_PREFIX + key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.data !== undefined ? parsed : null;
+    } catch {
+      return null;
+    }
+  },
+  clear(key) {
+    try { localStorage.removeItem(DRAFT_PREFIX + key); } catch {}
+  },
+  exists(key) {
+    try { return localStorage.getItem(DRAFT_PREFIX + key) !== null; } catch { return false; }
+  }
+};
+
+// ---------- Button Loading Indicator & Disabled State ----------
+export function setBtnLoading(btn, loading, loadingLabel = '') {
+  if (!btn) return;
+  if (loading) {
+    if (btn.dataset.origHtml === undefined) btn.dataset.origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    btn.setAttribute('aria-busy', 'true');
+    if (btn.classList.contains('icon-btn')) return;
+    const text = loadingLabel || btn.dataset.loadingText || btn.textContent.trim() || 'Working…';
+    btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${esc(text)}</span>`;
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('is-loading');
+    btn.removeAttribute('aria-busy');
+    if (btn.dataset.origHtml !== undefined) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
+}
+
+export async function withBtnLoading(btn, fn, loadingLabel = '') {
+  if (!btn) return await fn();
+  if (btn.disabled) return;
+  setBtnLoading(btn, true, loadingLabel);
+  try {
+    return await fn();
+  } finally {
+    if (document.body.contains(btn)) setBtnLoading(btn, false);
+  }
+}
 
 // ---------- Crisp Inline SVG Icons ----------
 const ICON_PATHS = {
@@ -171,6 +296,10 @@ const ICON_PATHS = {
   camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
   arrowUp: '<path d="m18 15-6-6-6 6"/>',
   arrowDown: '<path d="m6 9 6 6 6-6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  moreVertical: '<circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
 };
 

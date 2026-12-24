@@ -10,7 +10,7 @@ import {
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
-  computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId
+  computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId, sortSizes
 } from './utils.js';
 
 // Shared helper to check if an order is inside the active date range
@@ -384,14 +384,14 @@ export async function renderOrders(root, { app, params = {} }) {
           <thead>
             <tr>
               <th>Order ID</th><th>Customer</th><th>Date</th><th>Items</th>
-              <th class="num">Total</th><th>Payment</th><th>Status</th><th class="text-right">Action</th>
+              <th class="num">Total</th><th>Payment</th><th>Status</th><th class="text-right" style="width:56px"></th>
             </tr>
           </thead>
           <tbody>
             ${rows.length ? rows.map(o => `
               <tr>
                 <td>
-                  <strong class="mono">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <strong class="mono clickable-title" data-open-order="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
                   ${o.cancellationRequest?.status === 'pending' ? `<br/><span class="badge badge-danger" style="font-size:10px">Cancel Req</span>` : ''}
                   ${o.isManualOrder ? `<br/><span class="badge" style="font-size:10px">Manual / Test</span>` : ''}
                 </td>
@@ -403,12 +403,10 @@ export async function renderOrders(root, { app, params = {} }) {
                 <td class="text-sm">${(o.items || []).reduce((s, it) => s + Number(it.quantity || 0), 0)} unit(s)</td>
                 <td class="num fw-600">${esc(fmtMoney(o.total || 0))}${o.refundedAmount ? `<div class="text-xs text-danger">-${esc(fmtMoney(o.refundedAmount))} ref</div>` : ''}</td>
                 <td>
-                  <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : '')}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+                  <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
                 </td>
                 <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
-                <td class="text-right">
-                  <button class="btn btn-sm btn-secondary" data-open-order="${esc(o.id)}">Manage</button>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`ord:${o.id}`)}</td>
               </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No orders found</strong><p>New storefront orders placed in Firestore appear here in real time, or click <strong>Create Order</strong> to add a manual/test order.</p></div></td></tr>`}
           </tbody>
         </table>
@@ -448,8 +446,26 @@ export async function renderOrders(root, { app, params = {} }) {
 
   root.querySelector('#ord-create-btn').onclick = () => openCreateOrderModal(app, () => renderOrders(root, { app }));
 
-  root.querySelectorAll('[data-open-order]').forEach(btn => {
-    btn.onclick = () => openOrderDrawer(btn.dataset.openOrder, app, () => renderOrders(root, { app }));
+  root.querySelectorAll('[data-open-order]').forEach(el => {
+    el.onclick = () => openOrderDrawer(el.dataset.openOrder, app, () => renderOrders(root, { app }));
+  });
+
+  app.bindKebabMenus(root, (key) => {
+    const o = state.cache.orders.find(x => x.id === key.replace('ord:', ''));
+    if (!o) return [];
+    const wa = app.buildWhatsAppUrl(o.customerPhone || o.shippingAddress?.phone, 'orderConfirmed', {
+      customerName: o.customerName || o.shippingAddress?.name || 'Customer',
+      orderId: o.orderNumber || o.id, total: fmtMoney(o.total || 0)
+    });
+    return [
+      { label: 'Manage Order', icon: 'eye', onClick: () => openOrderDrawer(o.id, app, () => renderOrders(root, { app })) },
+      { separator: true },
+      { label: 'Print Invoice', icon: 'printer', onClick: () => app.printDocument('Order Invoice', o) },
+      { label: 'Print Receipt', icon: 'file', onClick: () => app.printDocument('Customer Receipt', o) },
+      { label: 'Print Packing Slip', icon: 'clipboard', onClick: () => app.printDocument('Packing Slip', o) },
+      { label: 'Print Shipping Label', icon: 'truck', onClick: () => app.printDocument('Shipping Label', o) },
+      ...(wa ? [{ separator: true }, { label: 'WhatsApp Confirm', icon: 'message', href: wa }] : [])
+    ];
   });
 }
 
@@ -457,9 +473,9 @@ function openCreateOrderModal(app, onCreated = () => {}) {
   const { state, fmtMoney, getCostPrice } = app;
   const products = state.cache.products;
   const defaultProd = products[0] || null;
-  const firstSize = (p) => Object.keys(p?.sizeStock || {})[0] || 'M';
+  const firstSize = (p) => sortSizes(Object.keys(p?.sizeStock || {}))[0] || 'M';
 
-  const items = [defaultProd ? {
+  let items = [defaultProd ? {
     mode: 'catalog',
     productId: defaultProd.id,
     title: defaultProd.title || 'Product',
@@ -476,21 +492,27 @@ function openCreateOrderModal(app, onCreated = () => {}) {
     colour: 'Black',
     category: 'T-shirts',
     size: 'M',
-    sku: 'XC-TEST-BLK-M',
+    sku: 'TESTBLACKM',
     quantity: 1,
     unitPrice: 799
   }];
 
   const store = state.store || {};
+  let pickers = [];
+  let draftCtl = null;
 
   app.openModal({
     title: 'Create Manual / Test Order',
-    subtitle: 'Saves a real Pending order in Firestore so you can test fulfillment, UPI verification, shipping, invoices & returns.',
+    subtitle: 'Saves a real Pending order in Firestore so you can test fulfillment, UPI/COD verification, shipping, invoices & returns.',
     size: 'xl',
     body: `
+      <div id="co-draft-slot"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap" class="mb-3">
-        <span class="text-xs text-muted">Starts as <strong>Pending</strong> (and <strong>Awaiting Verification</strong> if UPI) to match Security Rules.</span>
-        <button type="button" class="btn btn-sm btn-secondary" id="co-fill-sample">Fill Sample Customer</button>
+        <span class="text-xs text-muted">Starts as <strong>Pending</strong> (and <strong>Awaiting Verification</strong> if UPI).</span>
+        <div class="btn-row">
+          <span class="draft-status-pill hidden" data-draft-indicator></span>
+          <button type="button" class="btn btn-sm btn-secondary" id="co-fill-sample">Fill Sample Customer</button>
+        </div>
       </div>
 
       <div class="form-grid-3">
@@ -506,7 +528,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
 
       <div class="panel mb-3">
         <div class="panel-header">
-          <h3>Order Items</h3>
+          <h3>Order Items (Searchable Product List)</h3>
           <div class="btn-row">
             ${products.length ? `<button type="button" class="btn btn-sm btn-secondary" id="co-add-cat">${icon('plus', 13)} Catalog Item</button>` : ''}
             <button type="button" class="btn btn-sm btn-secondary" id="co-add-custom">${icon('plus', 13)} Custom Item</button>
@@ -549,8 +571,9 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         <span>Deduct catalog item quantities from inventory atomically (writes <code>ORDER_DEDUCTION</code> log)</span>
       </label>
     `,
-    footer: `<button class="btn btn-secondary" id="co-cancel">Cancel</button><button class="btn btn-primary" id="co-submit">Create Order</button>`,
+    footer: `<button type="button" class="btn btn-secondary" id="co-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="co-cancel">Cancel</button><button class="btn btn-primary" id="co-submit">Create Order</button>`,
     onMount: (mb, mf) => {
+      const destroyPickers = () => { pickers.forEach(p => p?.destroy()); pickers = []; };
       const computeTotals = () => {
         const subtotal = items.reduce((s, it) => s + Math.max(0, Number(it.quantity || 0)) * Math.max(0, Number(it.unitPrice || 0)), 0);
         const disc = Math.max(0, Number(mb.querySelector('#co-disc').value || 0));
@@ -561,6 +584,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
       };
 
       const renderItems = () => {
+        destroyPickers();
         const box = mb.querySelector('#co-items');
         if (!items.length) {
           box.innerHTML = `<p class="text-xs text-muted" style="margin:0">Add at least one item.</p>`;
@@ -570,10 +594,9 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         box.innerHTML = items.map((it, i) => {
           if (it.mode === 'catalog' && products.length) {
             const p = products.find(x => x.id === it.productId) || products[0];
-            const sizes = Object.keys(p.sizeStock || {});
-            const sizeOpts = sizes.length ? sizes : ['FS'];
-            return `<div style="display:grid;grid-template-columns:2fr 90px 72px 96px auto;gap:8px;align-items:center">
-              <select data-ci-prod="${i}">${products.map(pr => `<option value="${esc(pr.id)}" ${pr.id === p.id ? 'selected' : ''}>${esc(pr.title)} (${esc(pr.colour || 'Std')}) — ${esc(fmtMoney(pr.price || 0))}</option>`).join('')}</select>
+            const sizeOpts = sortSizes(Object.keys(p.sizeStock || {}).length ? Object.keys(p.sizeStock) : ['FS']);
+            return `<div style="display:grid;grid-template-columns:2.4fr 96px 72px 96px auto;gap:8px;align-items:center">
+              <div id="co-pk-${i}"></div>
               <select data-ci-size="${i}">${sizeOpts.map(sz => `<option value="${esc(sz)}" ${sz === it.size ? 'selected' : ''}>${esc(sz)} (${p.sizeStock?.[sz] ?? 0})</option>`).join('')}</select>
               <input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" />
               <input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" />
@@ -590,16 +613,24 @@ function openCreateOrderModal(app, onCreated = () => {}) {
           </div>`;
         }).join('');
 
-        box.querySelectorAll('[data-ci-prod]').forEach(el => el.onchange = () => {
-          const idx = Number(el.dataset.ciProd);
-          const p = products.find(x => x.id === el.value);
-          const sz = firstSize(p);
-          items[idx] = {
-            ...items[idx], productId: p.id, title: p.title, colour: p.colour || 'Standard',
-            category: p.categoryName || p.category || '', size: sz,
-            sku: p.sizeSkus?.[sz] || p.skuPrefix || '', unitPrice: Number(p.price || 0)
-          };
-          renderItems();
+        items.forEach((it, i) => {
+          if (it.mode === 'catalog' && products.length) {
+            const pk = app.mountProductPicker(box.querySelector(`#co-pk-${i}`), {
+              products, selectedId: it.productId, placeholder: 'Search catalog product…',
+              onSelect: (p) => {
+                if (!p) return;
+                const sz = firstSize(p);
+                items[i] = {
+                  ...items[i], productId: p.id, title: p.title, colour: p.colour || 'Standard',
+                  category: p.categoryName || p.category || '', size: sz,
+                  sku: p.sizeSkus?.[sz] || p.skuPrefix || '', unitPrice: Number(p.price || 0)
+                };
+                renderItems();
+                draftCtl?.saveNow();
+              }
+            });
+            pickers.push(pk);
+          }
         });
         box.querySelectorAll('[data-ci-size]').forEach(el => el.onchange = () => {
           const idx = Number(el.dataset.ciSize);
@@ -612,7 +643,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         box.querySelectorAll('[data-ci-size-txt]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciSizeTxt)].size = el.value.toUpperCase(); });
         box.querySelectorAll('[data-ci-qty]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciQty)].quantity = Math.max(1, Math.floor(Number(el.value || 1))); computeTotals(); });
         box.querySelectorAll('[data-ci-price]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciPrice)].unitPrice = Math.max(0, Number(el.value || 0)); computeTotals(); });
-        box.querySelectorAll('[data-ci-del]').forEach(el => el.onclick = () => { items.splice(Number(el.dataset.ciDel), 1); renderItems(); });
+        box.querySelectorAll('[data-ci-del]').forEach(el => el.onclick = () => { items.splice(Number(el.dataset.ciDel), 1); renderItems(); draftCtl?.saveNow(); });
         computeTotals();
       };
 
@@ -629,7 +660,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         renderItems();
       });
       mb.querySelector('#co-add-custom').onclick = () => {
-        items.push({ mode: 'custom', productId: '', title: 'Custom Item', colour: 'Black', category: 'T-shirts', size: 'L', sku: 'XC-MANUAL', quantity: 1, unitPrice: 999 });
+        items.push({ mode: 'custom', productId: '', title: 'Custom Item', colour: 'Black', category: 'T-shirts', size: 'L', sku: 'XCMANUAL', quantity: 1, unitPrice: 999 });
         renderItems();
       };
       mb.querySelector('#co-disc').oninput = computeTotals;
@@ -649,10 +680,43 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         mb.querySelector('#co-state').value = 'Kerala';
         mb.querySelector('#co-pin').value = '682016';
         mb.querySelector('#co-notes').value = 'Created from Admin Console for end-to-end testing';
+        draftCtl?.saveNow();
       };
 
+      draftCtl = app.attachFormDraft(mb, {
+        key: 'order:new',
+        bannerHost: mb.querySelector('#co-draft-slot'),
+        saveBtn: mf.querySelector('#co-draft'),
+        getData: () => ({
+          name: mb.querySelector('#co-name').value, phone: mb.querySelector('#co-phone').value,
+          email: mb.querySelector('#co-email').value, line1: mb.querySelector('#co-line1').value,
+          city: mb.querySelector('#co-city').value, state: mb.querySelector('#co-state').value,
+          pin: mb.querySelector('#co-pin').value, notes: mb.querySelector('#co-notes').value,
+          pay: mb.querySelector('#co-pay').value, utr: mb.querySelector('#co-utr').value,
+          coupon: mb.querySelector('#co-coupon').value, disc: mb.querySelector('#co-disc').value,
+          ship: mb.querySelector('#co-ship').value, deduct: mb.querySelector('#co-deduct').checked, items
+        }),
+        applyData: (d) => {
+          mb.querySelector('#co-name').value = d.name || '';
+          mb.querySelector('#co-phone').value = d.phone || '';
+          mb.querySelector('#co-email').value = d.email || '';
+          mb.querySelector('#co-line1').value = d.line1 || '';
+          mb.querySelector('#co-city').value = d.city || '';
+          mb.querySelector('#co-state').value = d.state || '';
+          mb.querySelector('#co-pin').value = d.pin || '';
+          mb.querySelector('#co-notes').value = d.notes || '';
+          if (d.pay) { mb.querySelector('#co-pay').value = d.pay; mb.querySelector('#co-utr').disabled = d.pay !== 'UPI'; }
+          mb.querySelector('#co-utr').value = d.utr || '';
+          mb.querySelector('#co-coupon').value = d.coupon || '';
+          mb.querySelector('#co-disc').value = d.disc ?? 0;
+          mb.querySelector('#co-ship').value = d.ship ?? Number(store.flatShippingFee ?? 99);
+          if (d.deduct !== undefined && !mb.querySelector('#co-deduct').disabled) mb.querySelector('#co-deduct').checked = !!d.deduct;
+          if (Array.isArray(d.items) && d.items.length) { items = d.items.map(x => ({ ...x })); renderItems(); }
+        }
+      });
+
       mf.querySelector('#co-cancel').onclick = app.closeModal;
-      mf.querySelector('#co-submit').onclick = async () => {
+      mf.querySelector('#co-submit').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
         const customerName = mb.querySelector('#co-name').value.trim();
         const customerPhone = mb.querySelector('#co-phone').value.trim();
         const customerEmail = mb.querySelector('#co-email').value.trim();
@@ -687,10 +751,6 @@ function openCreateOrderModal(app, onCreated = () => {}) {
           price: Math.max(0, Number(it.unitPrice || 0)),
           costPrice: it.productId ? getCostPrice(it.productId) : 0
         }));
-
-        const btn = mf.querySelector('#co-submit');
-        btn.disabled = true;
-        btn.textContent = 'Creating…';
 
         try {
           if (deductStock) {
@@ -736,6 +796,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
             updatedAt: serverTimestamp()
           });
 
+          draftCtl?.clear();
           await app.log('ORDER_CREATED_MANUAL', 'order', ref.id, `Created manual/test order #${orderNumber} for ${customerName} (${fmtMoney(total)})`, null, { orderNumber, total, paymentMethod });
           await app.refresh(['orders', 'products', 'inventoryLogs']);
           app.closeModal();
@@ -743,12 +804,10 @@ function openCreateOrderModal(app, onCreated = () => {}) {
           onCreated();
         } catch (err) {
           app.toast(friendlyFirebaseError(err), 'error');
-        } finally {
-          btn.disabled = false;
-          btn.textContent = 'Create Order';
         }
-      };
-    }
+      }, 'Creating Order…');
+    },
+    onClose: () => { pickers.forEach(p => p?.destroy()); draftCtl?.destroy(); }
   });
 }
 
@@ -837,10 +896,15 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
               <input id="od-status-note" type="text" placeholder="Optional note or cancellation reason" />
             </div>
           </div>
-          <label class="checkbox-label mb-3">
+          <label class="checkbox-label mb-2">
             <input type="checkbox" id="od-restock" ${order.stockRestored ? 'disabled' : 'checked'} />
             <span>${order.stockRestored ? 'Stock already restored for this order (duplicate restock blocked)' : 'Restore inventory if changing status to Cancelled'}</span>
           </label>
+          ${String(order.paymentMethod || '').toUpperCase() === 'COD' && !order.paymentVerified && String(order.paymentStatus || '').toLowerCase() !== 'paid' ? `
+            <label class="checkbox-label mb-3">
+              <input type="checkbox" id="od-cod-paid" checked />
+              <span>Mark COD payment as <strong>Paid / Collected</strong> when setting status to <strong>Delivered</strong></span>
+            </label>` : `<div class="mb-3"></div>`}
           <button class="btn btn-primary btn-sm" id="od-save-status">Save Status Update</button>
         </div>
       </div>
@@ -877,10 +941,11 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         btn.onclick = () => app.printDocument(btn.dataset.print, order);
       });
 
-      body.querySelector('#od-save-status').onclick = async () => {
+      body.querySelector('#od-save-status').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
         const nextStatus = body.querySelector('#od-status').value;
         const note = body.querySelector('#od-status-note').value.trim();
         const shouldRestock = body.querySelector('#od-restock').checked;
+        const markCodPaid = body.querySelector('#od-cod-paid')?.checked;
         if (nextStatus === 'Cancelled' && !note) {
           return app.toast('Please enter a cancellation reason.', 'warning');
         }
@@ -889,6 +954,16 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
             status: nextStatus, at: new Date().toISOString(), by: state.admin.email, note
           }];
           const updates = { status: nextStatus, statusHistory: history, updatedAt: serverTimestamp() };
+
+          if (nextStatus === 'Delivered' && markCodPaid && String(order.paymentMethod || '').toUpperCase() === 'COD' && !order.paymentVerified) {
+            updates.paymentStatus = 'Paid';
+            updates.paymentVerified = true;
+            updates.paymentCollectedAt = serverTimestamp();
+            updates.paymentVerifiedAt = serverTimestamp();
+            updates.paymentVerifiedBy = state.admin.email;
+            updates.paymentVerificationNote = note || 'COD collected on delivery';
+            history.push({ action: 'COD Payment Collected', status: 'Paid', at: new Date().toISOString(), by: state.admin.email, note: updates.paymentVerificationNote });
+          }
 
           if (nextStatus === 'Cancelled') {
             updates.cancelledAt = serverTimestamp();
@@ -912,17 +987,17 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
           }
 
           await updateDoc(doc(db, COLLECTIONS.orders, order.id), updates);
-          await app.log('ORDER_STATUS_UPDATED', 'order', order.id, `${order.status} → ${nextStatus}${note ? ` (${note})` : ''}`, { status: order.status }, { status: nextStatus });
+          await app.log('ORDER_STATUS_UPDATED', 'order', order.id, `${order.status} → ${nextStatus}${updates.paymentStatus === 'Paid' ? ' (COD marked Paid)' : ''}${note ? ` (${note})` : ''}`, { status: order.status, paymentStatus: order.paymentStatus }, { status: nextStatus, paymentStatus: updates.paymentStatus ?? order.paymentStatus });
           await app.refresh(['orders', 'products', 'inventoryLogs']);
-          app.toast(`Order updated to ${nextStatus}.`, 'success');
+          app.toast(`Order updated to ${nextStatus}${updates.paymentStatus === 'Paid' ? ' · COD Paid' : ''}.`, 'success');
           app.closeDrawer();
           onChanged();
         } catch (err) {
           app.toast(friendlyFirebaseError(err), 'error');
         }
-      };
+      }, 'Saving…');
 
-      body.querySelector('#od-save-details').onclick = async () => {
+      body.querySelector('#od-save-details').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
         const nextAddr = {
           ...addr,
           name: body.querySelector('#od-name').value.trim(),
@@ -947,7 +1022,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         } catch (err) {
           app.toast(friendlyFirebaseError(err), 'error');
         }
-      };
+      }, 'Saving…');
 
       body.querySelectorAll('[data-pcancel]').forEach(btn => {
         btn.onclick = () => {
@@ -964,7 +1039,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
             footer: `<button class="btn btn-secondary" id="pc-no">Back</button><button class="btn btn-danger" id="pc-yes">Confirm Partial Cancel</button>`,
             onMount: (mb, mf) => {
               mf.querySelector('#pc-no').onclick = app.closeModal;
-              mf.querySelector('#pc-yes').onclick = async () => {
+              mf.querySelector('#pc-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
                 const qty = Math.floor(Number(mb.querySelector('#pc-qty').value));
                 const reason = mb.querySelector('#pc-reason').value.trim();
                 const restock = mb.querySelector('#pc-restock').checked;
@@ -996,7 +1071,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
                   app.toast('Partial cancellation applied & totals recalculated.', 'success');
                   onChanged();
                 } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-              };
+              }, 'Cancelling…');
             }
           });
         };
@@ -1006,7 +1081,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
 }
 
 // ============================================================================
-// 3. PAYMENTS, MANUAL UPI VERIFICATION & REFUNDS
+// 3. PAYMENTS, MANUAL UPI & COD COLLECTION VERIFICATION + REFUNDS
 // ============================================================================
 let payTab = 'upi';
 
@@ -1014,15 +1089,19 @@ export async function renderPayments(root, { app }) {
   const { state, fmtMoney } = app;
   const orders = state.cache.orders;
   const upiOrders = orders.filter(o => String(o.paymentMethod || '').toUpperCase() === 'UPI');
-  const pendingUpi = upiOrders.filter(o => !o.paymentVerified && String(o.paymentStatus || '').toLowerCase() !== 'rejected');
+  const pendingUpi = upiOrders.filter(o => !o.paymentVerified && !['rejected'].includes(String(o.paymentStatus || '').toLowerCase()) && String(o.status || '').toLowerCase() !== 'cancelled');
+  const codOrders = orders.filter(o => String(o.paymentMethod || '').toUpperCase() === 'COD');
+  const pendingCod = codOrders.filter(o => !o.paymentVerified && !['paid', 'collected', 'failed', 'rejected'].includes(String(o.paymentStatus || '').toLowerCase()) && String(o.status || '').toLowerCase() !== 'cancelled');
   const refunds = [];
   orders.forEach(o => (o.refunds || []).forEach(r => refunds.push({ ...r, orderId: o.id, orderNumber: o.orderNumber || o.id, customerName: o.customerName })));
+
+  const listForTab = payTab === 'upi' ? pendingUpi : (payTab === 'cod' ? pendingCod : (payTab === 'all_upi' ? upiOrders : codOrders));
 
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta">
-        <h2>Payments &amp; UPI Verification</h2>
-        <p>Manual UPI UTR review — payments are NEVER auto-verified from customer input.</p>
+        <h2>Payments, UPI &amp; COD Verification</h2>
+        <p>Verify manual UPI UTR transfers and COD cash collections — never auto-verified from customer input.</p>
       </div>
       <div class="btn-row">
         <button class="btn btn-primary" id="btn-record-refund">${icon('plus', 15)} Record Refund</button>
@@ -1031,7 +1110,9 @@ export async function renderPayments(root, { app }) {
 
     <div class="tabs">
       <button class="tab-btn ${payTab === 'upi' ? 'active' : ''}" data-ptab="upi">UPI Queue <span class="tab-count">${pendingUpi.length}</span></button>
-      <button class="tab-btn ${payTab === 'all' ? 'active' : ''}" data-ptab="all">All UPI Orders <span class="tab-count">${upiOrders.length}</span></button>
+      <button class="tab-btn ${payTab === 'cod' ? 'active' : ''}" data-ptab="cod">COD Queue <span class="tab-count">${pendingCod.length}</span></button>
+      <button class="tab-btn ${payTab === 'all_upi' ? 'active' : ''}" data-ptab="all_upi">All UPI <span class="tab-count">${upiOrders.length}</span></button>
+      <button class="tab-btn ${payTab === 'all_cod' ? 'active' : ''}" data-ptab="all_cod">All COD <span class="tab-count">${codOrders.length}</span></button>
       <button class="tab-btn ${payTab === 'refunds' ? 'active' : ''}" data-ptab="refunds">Refund Ledger <span class="tab-count">${refunds.length}</span></button>
     </div>
 
@@ -1053,23 +1134,35 @@ export async function renderPayments(root, { app }) {
                 </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No refunds recorded</strong><p>Record full or partial refunds with external bank/UPI reference numbers.</p></div></td></tr>`}
             </tbody>
           </table>
+        ` : (payTab === 'cod' || payTab === 'all_cod') ? `
+          <table class="data-table">
+            <thead><tr><th>Order</th><th>Customer</th><th>Order Status</th><th class="num">COD Amount</th><th>Placed</th><th>Payment Status</th><th class="text-right" style="width:56px"></th></tr></thead>
+            <tbody>
+              ${listForTab.length ? listForTab.map(o => `
+                <tr>
+                  <td class="mono fw-600 clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
+                  <td>${esc(o.customerName || '—')}<div class="text-xs text-muted">${esc(o.customerPhone || '')}</div></td>
+                  <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
+                  <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
+                  <td class="text-sm">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</td>
+                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? esc(o.paymentStatus || 'Paid') : esc(o.paymentStatus || 'Pending')}</span></td>
+                  <td class="text-right">${app.renderKebabTrigger(`cod:${o.id}`)}</td>
+                </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>COD queue is clear</strong><p>No COD orders awaiting collection in this view.</p></div></td></tr>`}
+            </tbody>
+          </table>
         ` : `
           <table class="data-table">
-            <thead><tr><th>Order</th><th>Customer</th><th class="num">Expected UPI</th><th>UTR / Reference</th><th>Submitted</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+            <thead><tr><th>Order</th><th>Customer</th><th class="num">Expected UPI</th><th>UTR / Reference</th><th>Submitted</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
             <tbody>
-              ${(payTab === 'upi' ? pendingUpi : upiOrders).length ? (payTab === 'upi' ? pendingUpi : upiOrders).map(o => `
+              ${listForTab.length ? listForTab.map(o => `
                 <tr>
-                  <td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
+                  <td class="mono fw-600 clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
                   <td>${esc(o.customerName || '—')}<div class="text-xs text-muted">${esc(o.customerPhone || '')}</div></td>
                   <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
                   <td class="mono">${esc(o.utr || '—')}</td>
                   <td class="text-sm">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</td>
                   <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? 'Verified' : esc(o.paymentStatus || 'Awaiting Verification')}</span></td>
-                  <td class="text-right">
-                    <div class="btn-row" style="justify-content:flex-end">
-                      ${!o.paymentVerified ? `<button class="btn btn-sm btn-success" data-verify="${esc(o.id)}">Verify</button><button class="btn btn-sm btn-danger-outline" data-reject="${esc(o.id)}">Reject</button>` : `<span class="text-xs text-muted">Reviewed</span>`}
-                    </div>
-                  </td>
+                  <td class="text-right">${app.renderKebabTrigger(`upi:${o.id}`)}</td>
                 </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div></td></tr>`}
             </tbody>
           </table>
@@ -1079,6 +1172,7 @@ export async function renderPayments(root, { app }) {
   `;
 
   root.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { payTab = b.dataset.ptab; renderPayments(root, { app }); });
+  root.querySelectorAll('[data-pord]').forEach(el => el.onclick = () => openOrderDrawer(el.dataset.pord, app, () => renderPayments(root, { app })));
 
   const reviewUpi = (orderId, approve) => {
     const o = state.cache.orders.find(x => x.id === orderId);
@@ -1093,7 +1187,7 @@ export async function renderPayments(root, { app }) {
       footer: `<button class="btn btn-secondary" id="u-cancel">Cancel</button><button class="btn ${approve ? 'btn-success' : 'btn-danger'}" id="u-ok">${approve ? 'Confirm Verified' : 'Mark Rejected'}</button>`,
       onMount: (mb, mf) => {
         mf.querySelector('#u-cancel').onclick = app.closeModal;
-        mf.querySelector('#u-ok').onclick = async () => {
+        mf.querySelector('#u-ok').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const note = mb.querySelector('#upi-note').value.trim();
           if (!approve && !note) return app.toast('Rejection reason is mandatory.', 'warning');
           try {
@@ -1111,19 +1205,88 @@ export async function renderPayments(root, { app }) {
             app.toast(`Payment marked as ${approve ? 'Verified' : 'Rejected'}.`, approve ? 'success' : 'warning');
             renderPayments(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
+        }, 'Updating…');
       }
     });
   };
 
-  root.querySelectorAll('[data-verify]').forEach(b => b.onclick = () => reviewUpi(b.dataset.verify, true));
-  root.querySelectorAll('[data-reject]').forEach(b => b.onclick = () => reviewUpi(b.dataset.reject, false));
+  const reviewCod = (orderId, collected) => {
+    const o = state.cache.orders.find(x => x.id === orderId);
+    if (!o) return;
+    app.openModal({
+      title: `${collected ? 'Confirm COD Collected' : 'Mark COD Failed'} — #${o.orderNumber || o.id}`,
+      body: `
+        <div class="alert alert-info">Expected Cash / Settlement: <strong>${esc(fmtMoney(o.total))}</strong> · Order Status: <strong>${esc(o.status)}</strong></div>
+        <div class="field"><label>Collection Ref / Courier Remittance # ${collected ? '(Optional)' : '(Mandatory reason)'}</label>
+        <input id="cod-note" type="text" placeholder="${collected ? 'e.g. Delhivery COD remittance #1234 / Cash handed' : 'e.g. Customer refused parcel / RTO'}" /></div>
+      `,
+      footer: `<button class="btn btn-secondary" id="c-cancel">Cancel</button><button class="btn ${collected ? 'btn-success' : 'btn-danger'}" id="c-ok">${collected ? 'Mark Paid / Collected' : 'Mark Failed'}</button>`,
+      onMount: (mb, mf) => {
+        mf.querySelector('#c-cancel').onclick = app.closeModal;
+        mf.querySelector('#c-ok').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const note = mb.querySelector('#cod-note').value.trim();
+          if (!collected && !note) return app.toast('Enter a reason before marking COD failed.', 'warning');
+          try {
+            const history = [...(o.statusHistory || []), {
+              action: collected ? 'COD Payment Collected' : 'COD Collection Failed',
+              status: collected ? 'Paid' : 'Failed',
+              at: new Date().toISOString(), by: state.admin.email, note
+            }];
+            await updateDoc(doc(db, COLLECTIONS.orders, orderId), {
+              paymentVerified: collected,
+              paymentStatus: collected ? 'Paid' : 'Failed',
+              paymentVerificationNote: note,
+              paymentVerifiedBy: state.admin.email,
+              paymentVerifiedAt: serverTimestamp(),
+              ...(collected ? { paymentCollectedAt: serverTimestamp() } : {}),
+              statusHistory: history,
+              updatedAt: serverTimestamp()
+            });
+            await app.log(collected ? 'COD_PAYMENT_VERIFIED' : 'COD_PAYMENT_FAILED', 'order', orderId, `COD ${collected ? 'collected (Paid)' : 'failed'}: ${fmtMoney(o.total)}`, { paymentStatus: o.paymentStatus }, { paymentStatus: collected ? 'Paid' : 'Failed', note });
+            await app.refresh(['orders']);
+            app.closeModal();
+            app.toast(`COD payment marked as ${collected ? 'Paid' : 'Failed'}.`, collected ? 'success' : 'warning');
+            renderPayments(root, { app });
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Updating…');
+      }
+    });
+  };
+
+  app.bindKebabMenus(root, (key) => {
+    const [kind, id] = key.split(':');
+    const o = state.cache.orders.find(x => x.id === id);
+    if (!o) return [];
+    if (kind === 'cod') {
+      return [
+        ...(!o.paymentVerified ? [
+          { label: 'Mark Paid / Collected', icon: 'check', variant: 'success', onClick: () => reviewCod(o.id, true) },
+          { label: 'Mark Collection Failed', icon: 'trash', variant: 'danger', onClick: () => reviewCod(o.id, false) },
+          { separator: true }
+        ] : []),
+        { label: 'View Order Details', icon: 'eye', onClick: () => openOrderDrawer(o.id, app, () => renderPayments(root, { app })) },
+        { label: 'Print Receipt', icon: 'printer', onClick: () => app.printDocument('Customer Receipt', o) }
+      ];
+    }
+    return [
+      ...(!o.paymentVerified ? [
+        { label: 'Verify Payment', icon: 'check', variant: 'success', onClick: () => reviewUpi(o.id, true) },
+        { label: 'Reject Payment', icon: 'trash', variant: 'danger', onClick: () => reviewUpi(o.id, false) },
+        { separator: true }
+      ] : []),
+      { label: 'View Order Details', icon: 'eye', onClick: () => openOrderDrawer(o.id, app, () => renderPayments(root, { app })) },
+      { label: 'Print Receipt', icon: 'printer', onClick: () => app.printDocument('Customer Receipt', o) }
+    ];
+  });
 
   root.querySelector('#btn-record-refund').onclick = () => {
+    let draftCtl = null;
     app.openModal({
       title: 'Record Manual Refund',
       subtitle: 'Logs external bank/UPI refund details. Does NOT initiate automated gateway transfers.',
       body: `
+        <div id="rf-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="field"><label>Order</label><select id="rf-order">${orders.map(o => `<option value="${esc(o.id)}">${esc(o.orderNumber || o.id)} — ${esc(o.customerName || '')} (${esc(fmtMoney(o.total))})</option>`).join('')}</select></div>
         <div class="form-grid">
           <div class="field"><label>Refund Amount</label><input id="rf-amt" type="number" min="1" step="0.01" placeholder="0" /></div>
@@ -1134,10 +1297,15 @@ export async function renderPayments(root, { app }) {
         <div class="field"><label>Reason</label><input id="rf-reason" type="text" placeholder="Returned item / partial cancellation" /></div>
         <div class="field"><label>Admin Notes</label><textarea id="rf-notes" rows="2"></textarea></div>
       `,
-      footer: `<button class="btn btn-secondary" id="rf-cancel">Cancel</button><button class="btn btn-primary" id="rf-save">Record Refund</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="rf-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="rf-cancel">Cancel</button><button class="btn btn-primary" id="rf-save">Record Refund</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: 'refund:new', bannerHost: mb.querySelector('#rf-draft-slot'), saveBtn: mf.querySelector('#rf-draft'),
+          getData: () => ({ order: mb.querySelector('#rf-order').value, amt: mb.querySelector('#rf-amt').value, method: mb.querySelector('#rf-method').value, status: mb.querySelector('#rf-status').value, ref: mb.querySelector('#rf-ref').value, reason: mb.querySelector('#rf-reason').value, notes: mb.querySelector('#rf-notes').value }),
+          applyData: (d) => { if (d.order) mb.querySelector('#rf-order').value = d.order; mb.querySelector('#rf-amt').value = d.amt || ''; if (d.method) mb.querySelector('#rf-method').value = d.method; if (d.status) mb.querySelector('#rf-status').value = d.status; mb.querySelector('#rf-ref').value = d.ref || ''; mb.querySelector('#rf-reason').value = d.reason || ''; mb.querySelector('#rf-notes').value = d.notes || ''; }
+        });
         mf.querySelector('#rf-cancel').onclick = app.closeModal;
-        mf.querySelector('#rf-save').onclick = async () => {
+        mf.querySelector('#rf-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const orderId = mb.querySelector('#rf-order').value;
           const amount = Number(mb.querySelector('#rf-amt').value || 0);
           const status = mb.querySelector('#rf-status').value;
@@ -1155,20 +1323,22 @@ export async function renderPayments(root, { app }) {
           const refundedAmount = nextRefunds.filter(r => r.status !== 'Rejected').reduce((s, r) => s + Number(r.amount || 0), 0);
           try {
             await updateDoc(doc(db, COLLECTIONS.orders, orderId), { refunds: nextRefunds, refundedAmount, updatedAt: serverTimestamp() });
+            draftCtl?.clear();
             await app.log('REFUND_RECORDED', 'order', orderId, `Refund ${fmtMoney(amount)} (${status}) ref:${reference || 'n/a'}`, null, entry);
             await app.refresh(['orders']);
             app.closeModal(); payTab = 'refunds';
             app.toast('Refund entry recorded.', 'success');
             renderPayments(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
 }
 
 // ============================================================================
-// 4. SHIPMENTS & TRACKING
+// 4. SHIPMENTS & TRACKING (Kebab + Draft + Loading states)
 // ============================================================================
 export async function renderShipments(root, { app }) {
   const { state } = app;
@@ -1181,17 +1351,17 @@ export async function renderShipments(root, { app }) {
     <div class="panel">
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Order</th><th>Destination</th><th>Courier</th><th>Tracking #</th><th>Expected</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+          <thead><tr><th>Order</th><th>Destination</th><th>Courier</th><th>Tracking #</th><th>Expected</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${activeOrders.length ? activeOrders.map(o => `
               <tr>
-                <td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
+                <td class="mono fw-600 clickable-title" data-shord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
                 <td class="text-sm">${esc(o.shippingAddress?.city || '—')} ${esc(o.shippingAddress?.pincode || '')}</td>
                 <td>${esc(o.shipment?.courier || 'Unassigned')}</td>
                 <td class="mono text-xs">${o.shipment?.trackingUrl ? `<a href="${esc(safeUrl(o.shipment.trackingUrl))}" target="_blank" rel="noopener" style="color:var(--info);text-decoration:underline">${esc(o.shipment.trackingNumber || 'Track')}</a>` : esc(o.shipment?.trackingNumber || '—')}</td>
                 <td class="text-sm">${esc(fmtDate(o.shipment?.expectedDeliveryDate))}</td>
                 <td><span class="badge ${badgeClassForStatus(o.shipment?.status || o.status)}">${esc(o.shipment?.status || o.status)}</span></td>
-                <td class="text-right"><button class="btn btn-sm btn-secondary" data-ship="${esc(o.id)}">Update</button></td>
+                <td class="text-right">${app.renderKebabTrigger(`ship:${o.id}`)}</td>
               </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No active orders</strong></div></td></tr>`}
           </tbody>
         </table>
@@ -1199,62 +1369,81 @@ export async function renderShipments(root, { app }) {
     </div>
   `;
 
-  root.querySelectorAll('[data-ship]').forEach(btn => {
-    btn.onclick = () => {
-      const o = state.cache.orders.find(x => x.id === btn.dataset.ship);
-      const sh = o.shipment || {};
-      app.openModal({
-        title: `Shipment — #${o.orderNumber || o.id}`,
-        body: `
-          <div class="form-grid">
-            <div class="field"><label>Courier Name</label><input id="sh-courier" type="text" value="${esc(sh.courier || '')}" placeholder="Delhivery / BlueDart / DTDC" /></div>
-            <div class="field"><label>Tracking / AWB Number</label><input id="sh-awb" type="text" value="${esc(sh.trackingNumber || '')}" /></div>
-            <div class="field col-span-2"><label>Tracking URL</label><input id="sh-url" type="url" value="${esc(sh.trackingUrl || '')}" placeholder="https://..." /></div>
-            <div class="field"><label>Shipping Date</label><input id="sh-date" type="date" value="${esc(toInputDate(sh.shippingDate))}" /></div>
-            <div class="field"><label>Expected Delivery</label><input id="sh-eta" type="date" value="${esc(toInputDate(sh.expectedDeliveryDate))}" /></div>
-            <div class="field"><label>Shipment Status</label><select id="sh-status">${['Packed','Shipped','In Transit','Out for Delivery','Delivery Attempt Failed','Delivered','RTO'].map(s => `<option ${sh.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-            <div class="field"><label>Delivery Attempts</label><input id="sh-attempts" type="number" min="0" value="${Number(sh.attempts || 0)}" /></div>
-            <div class="field col-span-2"><label>Delivery Notes</label><textarea id="sh-notes" rows="2">${esc(sh.notes || '')}</textarea></div>
-          </div>
-          <label class="checkbox-label"><input type="checkbox" id="sh-mark-order" ${o.status === 'Confirmed' ? 'checked' : ''} /><span>Also mark order status as Shipped</span></label>
-        `,
-        footer: `<button class="btn btn-secondary" id="sh-cancel">Cancel</button><button class="btn btn-primary" id="sh-save">Save Shipment</button>`,
-        onMount: (mb, mf) => {
-          mf.querySelector('#sh-cancel').onclick = app.closeModal;
-          mf.querySelector('#sh-save').onclick = async () => {
-            const shipment = {
-              courier: mb.querySelector('#sh-courier').value.trim(),
-              trackingNumber: mb.querySelector('#sh-awb').value.trim(),
-              trackingUrl: mb.querySelector('#sh-url').value.trim(),
-              shippingDate: mb.querySelector('#sh-date').value || '',
-              expectedDeliveryDate: mb.querySelector('#sh-eta').value || '',
-              status: mb.querySelector('#sh-status').value,
-              attempts: Number(mb.querySelector('#sh-attempts').value || 0),
-              notes: mb.querySelector('#sh-notes').value.trim(),
-              updatedAt: new Date().toISOString()
-            };
-            const updates = { shipment, updatedAt: serverTimestamp() };
-            if (mb.querySelector('#sh-mark-order').checked && o.status !== 'Delivered') {
-              updates.status = 'Shipped';
-              updates.statusHistory = [...(o.statusHistory || []), { status: 'Shipped', at: new Date().toISOString(), by: state.admin.email, note: `${shipment.courier} ${shipment.trackingNumber}` }];
-            }
-            try {
-              await updateDoc(doc(db, COLLECTIONS.orders, o.id), updates);
-              await app.log('SHIPMENT_UPDATED', 'order', o.id, `Shipment updated: ${shipment.courier} ${shipment.trackingNumber}`, sh, shipment);
-              await app.refresh(['orders']);
-              app.closeModal();
-              app.toast('Shipment details updated & synced.', 'success');
-              renderShipments(root, { app });
-            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+  root.querySelectorAll('[data-shord]').forEach(el => el.onclick = () => openOrderDrawer(el.dataset.shord, app, () => renderShipments(root, { app })));
+
+  const openShipModal = (o) => {
+    const sh = o.shipment || {};
+    let draftCtl = null;
+    app.openModal({
+      title: `Shipment — #${o.orderNumber || o.id}`,
+      body: `
+        <div id="sh-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+        <div class="form-grid">
+          <div class="field"><label>Courier Name</label><input id="sh-courier" type="text" value="${esc(sh.courier || '')}" placeholder="Delhivery / BlueDart / DTDC" /></div>
+          <div class="field"><label>Tracking / AWB Number</label><input id="sh-awb" type="text" value="${esc(sh.trackingNumber || '')}" /></div>
+          <div class="field col-span-2"><label>Tracking URL</label><input id="sh-url" type="url" value="${esc(sh.trackingUrl || '')}" placeholder="https://..." /></div>
+          <div class="field"><label>Shipping Date</label><input id="sh-date" type="date" value="${esc(toInputDate(sh.shippingDate))}" /></div>
+          <div class="field"><label>Expected Delivery</label><input id="sh-eta" type="date" value="${esc(toInputDate(sh.expectedDeliveryDate))}" /></div>
+          <div class="field"><label>Shipment Status</label><select id="sh-status">${['Packed','Shipped','In Transit','Out for Delivery','Delivery Attempt Failed','Delivered','RTO'].map(s => `<option ${sh.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+          <div class="field"><label>Delivery Attempts</label><input id="sh-attempts" type="number" min="0" value="${Number(sh.attempts || 0)}" /></div>
+          <div class="field col-span-2"><label>Delivery Notes</label><textarea id="sh-notes" rows="2">${esc(sh.notes || '')}</textarea></div>
+        </div>
+        <label class="checkbox-label"><input type="checkbox" id="sh-mark-order" ${o.status === 'Confirmed' ? 'checked' : ''} /><span>Also mark order status as Shipped</span></label>
+      `,
+      footer: `<button type="button" class="btn btn-secondary" id="sh-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="sh-cancel">Cancel</button><button class="btn btn-primary" id="sh-save">Save Shipment</button>`,
+      onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: `shipment:${o.id}`, bannerHost: mb.querySelector('#sh-draft-slot'), saveBtn: mf.querySelector('#sh-draft'),
+          getData: () => ({ courier: mb.querySelector('#sh-courier').value, awb: mb.querySelector('#sh-awb').value, url: mb.querySelector('#sh-url').value, date: mb.querySelector('#sh-date').value, eta: mb.querySelector('#sh-eta').value, status: mb.querySelector('#sh-status').value, attempts: mb.querySelector('#sh-attempts').value, notes: mb.querySelector('#sh-notes').value }),
+          applyData: (d) => { mb.querySelector('#sh-courier').value = d.courier || ''; mb.querySelector('#sh-awb').value = d.awb || ''; mb.querySelector('#sh-url').value = d.url || ''; mb.querySelector('#sh-date').value = d.date || ''; mb.querySelector('#sh-eta').value = d.eta || ''; if (d.status) mb.querySelector('#sh-status').value = d.status; mb.querySelector('#sh-attempts').value = d.attempts ?? 0; mb.querySelector('#sh-notes').value = d.notes || ''; }
+        });
+        mf.querySelector('#sh-cancel').onclick = app.closeModal;
+        mf.querySelector('#sh-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const shipment = {
+            courier: mb.querySelector('#sh-courier').value.trim(),
+            trackingNumber: mb.querySelector('#sh-awb').value.trim(),
+            trackingUrl: mb.querySelector('#sh-url').value.trim(),
+            shippingDate: mb.querySelector('#sh-date').value || '',
+            expectedDeliveryDate: mb.querySelector('#sh-eta').value || '',
+            status: mb.querySelector('#sh-status').value,
+            attempts: Number(mb.querySelector('#sh-attempts').value || 0),
+            notes: mb.querySelector('#sh-notes').value.trim(),
+            updatedAt: new Date().toISOString()
           };
-        }
-      });
-    };
+          const updates = { shipment, updatedAt: serverTimestamp() };
+          if (mb.querySelector('#sh-mark-order').checked && o.status !== 'Delivered') {
+            updates.status = 'Shipped';
+            updates.statusHistory = [...(o.statusHistory || []), { status: 'Shipped', at: new Date().toISOString(), by: state.admin.email, note: `${shipment.courier} ${shipment.trackingNumber}` }];
+          }
+          try {
+            await updateDoc(doc(db, COLLECTIONS.orders, o.id), updates);
+            draftCtl?.clear();
+            await app.log('SHIPMENT_UPDATED', 'order', o.id, `Shipment updated: ${shipment.courier} ${shipment.trackingNumber}`, sh, shipment);
+            await app.refresh(['orders']);
+            app.closeModal();
+            app.toast('Shipment details updated & synced.', 'success');
+            renderShipments(root, { app });
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
+    });
+  };
+
+  app.bindKebabMenus(root, (key) => {
+    const o = state.cache.orders.find(x => x.id === key.replace('ship:', ''));
+    if (!o) return [];
+    return [
+      { label: 'Update Shipment', icon: 'truck', onClick: () => openShipModal(o) },
+      { label: 'Manage Order', icon: 'eye', onClick: () => openOrderDrawer(o.id, app, () => renderShipments(root, { app })) },
+      { label: 'Print Shipping Label', icon: 'printer', onClick: () => app.printDocument('Shipping Label', o) }
+    ];
   });
 }
 
 // ============================================================================
-// 5. RETURNS & EXCHANGES
+// 5. RETURNS & EXCHANGES (Kebab + Searchable Product Picker + Draft + Loader)
 // ============================================================================
 const RETURN_STATUSES = ['Requested','Approved','Rejected','Return In Transit','Received','Inspection','Exchange Processing','Refund Processing','Completed'];
 let retUi = { search: '', status: '' };
@@ -1283,7 +1472,7 @@ export async function renderReturns(root, { app }) {
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Request / Order</th><th>Type</th><th>Customer</th><th>Item</th><th>Condition</th><th>Restocked</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+          <thead><tr><th>Request / Order</th><th>Type</th><th>Customer</th><th>Item</th><th>Condition</th><th>Restocked</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${filtered.length ? filtered.map(r => `
               <tr>
@@ -1294,7 +1483,7 @@ export async function renderReturns(root, { app }) {
                 <td class="text-sm">${esc(r.itemCondition || 'Pending')}</td>
                 <td>${r.restocked ? '<span class="badge badge-success">Yes</span>' : '<span class="badge">No</span>'}</td>
                 <td><span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status || 'Requested')}</span></td>
-                <td class="text-right"><button class="btn btn-sm btn-secondary" data-ret="${esc(r.id)}">Process</button></td>
+                <td class="text-right">${app.renderKebabTrigger(`ret:${r.id}`)}</td>
               </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No return or exchange requests</strong></div></td></tr>`}
           </tbody>
         </table>
@@ -1308,77 +1497,102 @@ export async function renderReturns(root, { app }) {
     downloadCsv('xcmen-returns', ['id', 'orderId', 'type', 'customerName', 'productTitle', 'size', 'quantity', 'reason', 'itemCondition', 'status', 'restocked'], filtered);
     app.toast('Returns exported.', 'success');
   };
-  root.querySelectorAll('[data-ret]').forEach(btn => {
-    btn.onclick = () => {
-      const r = state.cache.returns.find(x => x.id === btn.dataset.ret);
-      const canRestock = !r.restocked && ['Received', 'Inspection', 'Completed'].includes(r.status);
-      app.openModal({
-        title: `${r.type || 'Return'} Request — #${r.orderNumber || r.orderId}`,
-        size: 'lg',
-        body: `
-          <div class="kv-grid mb-3">
-            <div><span>Customer</span>${esc(r.customerName || '—')}</div>
-            <div><span>Item</span>${esc(r.productTitle || '')} · Size ${esc(r.size || '—')} × ${r.quantity || 1}</div>
-            <div class="col-span-2"><span>Customer Reason</span>${esc(r.reason || '—')}</div>
-          </div>
-          <div class="form-grid">
-            <div class="field"><label>Status</label><select id="rt-status">${RETURN_STATUSES.map(s => `<option ${r.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
-            <div class="field"><label>Returned Item Condition</label><select id="rt-cond"><option value="Pending">Pending Inspection</option><option ${r.itemCondition === 'Resalable (Like New)' ? 'selected' : ''}>Resalable (Like New)</option><option ${r.itemCondition === 'Damaged / Defective' ? 'selected' : ''}>Damaged / Defective</option><option ${r.itemCondition === 'Missing Tags' ? 'selected' : ''}>Missing Tags</option></select></div>
-            <div class="field"><label>Return Courier / Tracking</label><input id="rt-track" type="text" value="${esc(r.returnTracking || '')}" /></div>
-            <div class="field"><label>Refund Reference (if refunded)</label><input id="rt-ref" type="text" value="${esc(r.refundReference || '')}" /></div>
-            <div class="field"><label>Exchange Replacement Product</label><select id="rt-ex-prod"><option value="">— None —</option>${state.cache.products.map(p => `<option value="${esc(p.id)}" ${r.replacementProductId === p.id ? 'selected' : ''}>${esc(p.title)} (${esc(p.colour || 'Std')})</option>`).join('')}</select></div>
-            <div class="field"><label>Exchange Replacement Size</label><input id="rt-ex-size" type="text" value="${esc(r.replacementSize || '')}" placeholder="e.g. L" /></div>
-            <div class="field col-span-2"><label>Admin Notes / Customer Info Request</label><textarea id="rt-notes" rows="2">${esc(r.adminNotes || '')}</textarea></div>
-          </div>
-          ${r.restocked ? `<div class="alert alert-success">Inventory already restored on ${esc(fmtDate(r.restockedAt, true))}. Duplicate restoration is disabled.</div>` :
-            `<label class="checkbox-label"><input type="checkbox" id="rt-restock" ${canRestock ? '' : 'disabled'} /><span>Restore returned item to stock (only allowed once Received/Inspection/Completed &amp; Resalable)</span></label>`}
-        `,
-        footer: `<button class="btn btn-secondary" id="rt-cancel">Cancel</button><button class="btn btn-primary" id="rt-save">Update Request</button>`,
-        onMount: (mb, mf) => {
-          mf.querySelector('#rt-cancel').onclick = app.closeModal;
-          mf.querySelector('#rt-save').onclick = async () => {
-            const status = mb.querySelector('#rt-status').value;
-            const cond = mb.querySelector('#rt-cond').value;
-            const doRestock = mb.querySelector('#rt-restock')?.checked;
-            const updates = {
-              status, itemCondition: cond,
-              returnTracking: mb.querySelector('#rt-track').value.trim(),
-              refundReference: mb.querySelector('#rt-ref').value.trim(),
-              replacementProductId: mb.querySelector('#rt-ex-prod').value,
-              replacementSize: mb.querySelector('#rt-ex-size').value.trim(),
-              adminNotes: mb.querySelector('#rt-notes').value.trim(),
-              updatedAt: serverTimestamp()
-            };
-            try {
-              if (doRestock && !r.restocked) {
-                if (cond !== 'Resalable (Like New)') return app.toast('Only items marked "Resalable (Like New)" can be restocked.', 'warning');
-                if (r.productId && r.size) {
-                  await adjustProductSizeStock({
-                    productId: r.productId, size: r.size, delta: Number(r.quantity || 1),
-                    movementType: 'RETURN_RESTOCK',
-                    reason: `Return resale approved (#${r.orderNumber || r.orderId})`,
-                    relatedRef: r.id, adminProfile: state.admin
-                  });
-                }
-                updates.restocked = true;
-                updates.restockedAt = serverTimestamp();
-              }
-              await updateDoc(doc(db, COLLECTIONS.returns, r.id), updates);
-              await app.log('RETURN_UPDATED', 'return', r.id, `Status → ${status}${doRestock ? ' + restocked' : ''}`, { status: r.status }, { status });
-              await app.refresh(['returns', 'products', 'inventoryLogs']);
-              app.closeModal();
-              app.toast('Return/exchange request updated.', 'success');
-              renderReturns(root, { app });
-            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+
+  const openReturnModal = (r) => {
+    const canRestock = !r.restocked && ['Received', 'Inspection', 'Completed'].includes(r.status);
+    let exPicker = null;
+    let draftCtl = null;
+    app.openModal({
+      title: `${r.type || 'Return'} Request — #${r.orderNumber || r.orderId}`,
+      size: 'lg',
+      body: `
+        <div id="rt-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+        <div class="kv-grid mb-3">
+          <div><span>Customer</span>${esc(r.customerName || '—')}</div>
+          <div><span>Item</span>${esc(r.productTitle || '')} · Size ${esc(r.size || '—')} × ${r.quantity || 1}</div>
+          <div class="col-span-2"><span>Customer Reason</span>${esc(r.reason || '—')}</div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>Status</label><select id="rt-status">${RETURN_STATUSES.map(s => `<option ${r.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+          <div class="field"><label>Returned Item Condition</label><select id="rt-cond"><option value="Pending">Pending Inspection</option><option ${r.itemCondition === 'Resalable (Like New)' ? 'selected' : ''}>Resalable (Like New)</option><option ${r.itemCondition === 'Damaged / Defective' ? 'selected' : ''}>Damaged / Defective</option><option ${r.itemCondition === 'Missing Tags' ? 'selected' : ''}>Missing Tags</option></select></div>
+          <div class="field"><label>Return Courier / Tracking</label><input id="rt-track" type="text" value="${esc(r.returnTracking || '')}" /></div>
+          <div class="field"><label>Refund Reference (if refunded)</label><input id="rt-ref" type="text" value="${esc(r.refundReference || '')}" /></div>
+          <div class="field"><label>Exchange Replacement Product</label><div id="rt-ex-picker"></div></div>
+          <div class="field"><label>Exchange Replacement Size</label><input id="rt-ex-size" type="text" value="${esc(r.replacementSize || '')}" placeholder="e.g. L" /></div>
+          <div class="field col-span-2"><label>Admin Notes / Customer Info Request</label><textarea id="rt-notes" rows="2">${esc(r.adminNotes || '')}</textarea></div>
+        </div>
+        ${r.restocked ? `<div class="alert alert-success">Inventory already restored on ${esc(fmtDate(r.restockedAt, true))}. Duplicate restoration is disabled.</div>` :
+          `<label class="checkbox-label"><input type="checkbox" id="rt-restock" ${canRestock ? '' : 'disabled'} /><span>Restore returned item to stock (only allowed once Received/Inspection/Completed &amp; Resalable)</span></label>`}
+      `,
+      footer: `<button type="button" class="btn btn-secondary" id="rt-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="rt-cancel">Cancel</button><button class="btn btn-primary" id="rt-save">Update Request</button>`,
+      onMount: (mb, mf) => {
+        exPicker = app.mountProductPicker(mb.querySelector('#rt-ex-picker'), {
+          products: state.cache.products,
+          selectedId: r.replacementProductId || '',
+          allowClear: true,
+          clearLabel: '— No Replacement —',
+          placeholder: 'Search replacement product…'
+        });
+        draftCtl = app.attachFormDraft(mb, {
+          key: `return:${r.id}`, bannerHost: mb.querySelector('#rt-draft-slot'), saveBtn: mf.querySelector('#rt-draft'),
+          getData: () => ({ status: mb.querySelector('#rt-status').value, cond: mb.querySelector('#rt-cond').value, track: mb.querySelector('#rt-track').value, ref: mb.querySelector('#rt-ref').value, exProd: exPicker?.getValue() || '', exSize: mb.querySelector('#rt-ex-size').value, notes: mb.querySelector('#rt-notes').value }),
+          applyData: (d) => { if (d.status) mb.querySelector('#rt-status').value = d.status; if (d.cond) mb.querySelector('#rt-cond').value = d.cond; mb.querySelector('#rt-track').value = d.track || ''; mb.querySelector('#rt-ref').value = d.ref || ''; exPicker?.setValue(d.exProd || ''); mb.querySelector('#rt-ex-size').value = d.exSize || ''; mb.querySelector('#rt-notes').value = d.notes || ''; }
+        });
+        mf.querySelector('#rt-cancel').onclick = app.closeModal;
+        mf.querySelector('#rt-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const status = mb.querySelector('#rt-status').value;
+          const cond = mb.querySelector('#rt-cond').value;
+          const doRestock = mb.querySelector('#rt-restock')?.checked;
+          const updates = {
+            status, itemCondition: cond,
+            returnTracking: mb.querySelector('#rt-track').value.trim(),
+            refundReference: mb.querySelector('#rt-ref').value.trim(),
+            replacementProductId: exPicker?.getValue() || '',
+            replacementSize: mb.querySelector('#rt-ex-size').value.trim(),
+            adminNotes: mb.querySelector('#rt-notes').value.trim(),
+            updatedAt: serverTimestamp()
           };
-        }
-      });
-    };
+          try {
+            if (doRestock && !r.restocked) {
+              if (cond !== 'Resalable (Like New)') return app.toast('Only items marked "Resalable (Like New)" can be restocked.', 'warning');
+              if (r.productId && r.size) {
+                await adjustProductSizeStock({
+                  productId: r.productId, size: r.size, delta: Number(r.quantity || 1),
+                  movementType: 'RETURN_RESTOCK',
+                  reason: `Return resale approved (#${r.orderNumber || r.orderId})`,
+                  relatedRef: r.id, adminProfile: state.admin
+                });
+              }
+              updates.restocked = true;
+              updates.restockedAt = serverTimestamp();
+            }
+            await updateDoc(doc(db, COLLECTIONS.returns, r.id), updates);
+            draftCtl?.clear();
+            await app.log('RETURN_UPDATED', 'return', r.id, `Status → ${status}${doRestock ? ' + restocked' : ''}`, { status: r.status }, { status });
+            await app.refresh(['returns', 'products', 'inventoryLogs']);
+            app.closeModal();
+            app.toast('Return/exchange request updated.', 'success');
+            renderReturns(root, { app });
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Updating…');
+      },
+      onClose: () => { exPicker?.destroy(); draftCtl?.destroy(); }
+    });
+  };
+
+  app.bindKebabMenus(root, (key) => {
+    const r = state.cache.returns.find(x => x.id === key.replace('ret:', ''));
+    if (!r) return [];
+    return [
+      { label: 'Process Request', icon: 'edit', onClick: () => openReturnModal(r) },
+      ...(r.orderId ? [{ label: 'Open Related Order', icon: 'eye', onClick: () => openOrderDrawer(r.orderId, app, () => renderReturns(root, { app })) }] : [])
+    ];
   });
 }
 
 // ============================================================================
-// 6. CUSTOMER MANAGEMENT
+// 6. CUSTOMER MANAGEMENT (Kebab + Loading states)
 // ============================================================================
 let custSearch = '';
 
@@ -1415,18 +1629,18 @@ export async function renderCustomers(root, { app }) {
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Customer</th><th>Phone</th><th>Registered</th><th class="num">Orders</th><th class="num">Total Spend</th><th>Last Order</th><th>Status</th><th class="text-right">Profile</th></tr></thead>
+          <thead><tr><th>Customer</th><th>Phone</th><th>Registered</th><th class="num">Orders</th><th class="num">Total Spend</th><th>Last Order</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${rows.length ? rows.map(u => `
               <tr>
-                <td><strong>${esc(u.name || u.displayName || 'Customer')}</strong><div class="text-xs text-muted">${esc(u.email || '—')}</div></td>
+                <td><strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.name || u.displayName || 'Customer')}</strong><div class="text-xs text-muted">${esc(u.email || '—')}</div></td>
                 <td>${esc(u.phone || '—')}</td>
                 <td class="text-sm">${esc(fmtDate(u.createdAt || u.createdAtMs))}</td>
                 <td class="num">${u.computedOrders}</td>
                 <td class="num fw-600">${esc(fmtMoney(u.computedSpent))}</td>
                 <td class="text-sm">${esc(fmtDate(u.lastOrderDate))}</td>
                 <td><span class="badge ${u.status === 'blocked' ? 'badge-danger' : 'badge-success'}">${esc(u.status || 'Active')}</span></td>
-                <td class="text-right"><button class="btn btn-sm btn-secondary" data-cust="${esc(u.id)}">View</button></td>
+                <td class="text-right">${app.renderKebabTrigger(`cust:${u.id}`)}</td>
               </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No customers found</strong></div></td></tr>`}
           </tbody>
         </table>
@@ -1440,39 +1654,49 @@ export async function renderCustomers(root, { app }) {
       rows.map(u => ({ id: u.id, name: u.name || u.displayName || '', email: u.email || '', phone: u.phone || '', orders: u.computedOrders, totalSpent: u.computedSpent, status: u.status || 'Active' })));
     app.toast('Customer directory exported (no auth secrets).', 'success');
   };
-  root.querySelectorAll('[data-cust]').forEach(btn => {
-    btn.onclick = () => {
-      const u = rows.find(x => x.id === btn.dataset.cust);
-      const userReturns = state.cache.returns.filter(r => r.userId === u.id);
-      const userTickets = state.cache.supportTickets.filter(t => t.userId === u.id || t.customerEmail === u.email);
-      app.openDrawer({
-        title: u.name || u.displayName || 'Customer Profile',
-        subtitle: u.email || u.phone || u.id,
-        body: `
-          <div class="kv-grid mb-4">
-            <div><span>Total Orders</span><strong>${u.computedOrders}</strong></div>
-            <div><span>Lifetime Spend</span><strong>${esc(fmtMoney(u.computedSpent))}</strong></div>
-            <div><span>Phone</span>${esc(u.phone || '—')}</div>
-            <div><span>Registered</span>${esc(fmtDate(u.createdAt || u.createdAtMs))}</div>
-          </div>
-          <div class="field"><label>Internal Admin Notes</label><textarea id="cu-notes" rows="2">${esc(u.adminNotes || '')}</textarea></div>
-          <button class="btn btn-secondary btn-sm mb-4" id="cu-save-note">Save Note</button>
-          <h3 style="margin:0 0 8px;font-size:13.5px">Order History (${u.myOrders.length})</h3>
-          ${u.myOrders.length ? `<div class="panel mb-4"><table class="data-table compact"><tbody>${u.myOrders.slice(0, 12).map(o => `<tr><td class="mono">${esc(o.orderNumber || o.id.slice(0,8))}</td><td>${esc(fmtDate(o.createdAt || o.createdAtMs))}</td><td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status)}</span></td><td class="num">${esc(fmtMoney(o.total))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-muted mb-4">No orders placed yet.</p>`}
-          <h3 style="margin:0 0 8px;font-size:13.5px">Returns (${userReturns.length}) · Support Tickets (${userTickets.length})</h3>
-          <p class="text-xs text-muted">Saved addresses count: ${(u.addresses || []).length}</p>
-        `,
-        onMount: (body) => {
-          body.querySelector('#cu-save-note').onclick = async () => {
-            try {
-              await updateDoc(doc(db, COLLECTIONS.users, u.id), { adminNotes: body.querySelector('#cu-notes').value.trim(), updatedAt: serverTimestamp() });
-              await app.log('CUSTOMER_NOTE_UPDATED', 'user', u.id, 'Updated internal customer note');
-              await app.refresh(['users']);
-              app.toast('Customer note saved.', 'success');
-            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-          };
-        }
-      });
-    };
+
+  const openCustDrawer = (u) => {
+    const userReturns = state.cache.returns.filter(r => r.userId === u.id);
+    const userTickets = state.cache.supportTickets.filter(t => t.userId === u.id || t.customerEmail === u.email);
+    app.openDrawer({
+      title: u.name || u.displayName || 'Customer Profile',
+      subtitle: u.email || u.phone || u.id,
+      body: `
+        <div class="kv-grid mb-4">
+          <div><span>Total Orders</span><strong>${u.computedOrders}</strong></div>
+          <div><span>Lifetime Spend</span><strong>${esc(fmtMoney(u.computedSpent))}</strong></div>
+          <div><span>Phone</span>${esc(u.phone || '—')}</div>
+          <div><span>Registered</span>${esc(fmtDate(u.createdAt || u.createdAtMs))}</div>
+        </div>
+        <div class="field"><label>Internal Admin Notes</label><textarea id="cu-notes" rows="2">${esc(u.adminNotes || '')}</textarea></div>
+        <button class="btn btn-secondary btn-sm mb-4" id="cu-save-note">Save Note</button>
+        <h3 style="margin:0 0 8px;font-size:13.5px">Order History (${u.myOrders.length})</h3>
+        ${u.myOrders.length ? `<div class="panel mb-4"><table class="data-table compact"><tbody>${u.myOrders.slice(0, 12).map(o => `<tr><td class="mono">${esc(o.orderNumber || o.id.slice(0,8))}</td><td>${esc(fmtDate(o.createdAt || o.createdAtMs))}</td><td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status)}</span></td><td class="num">${esc(fmtMoney(o.total))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-muted mb-4">No orders placed yet.</p>`}
+        <h3 style="margin:0 0 8px;font-size:13.5px">Returns (${userReturns.length}) · Support Tickets (${userTickets.length})</h3>
+        <p class="text-xs text-muted">Saved addresses count: ${(u.addresses || []).length}</p>
+      `,
+      onMount: (body) => {
+        body.querySelector('#cu-save-note').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          try {
+            await updateDoc(doc(db, COLLECTIONS.users, u.id), { adminNotes: body.querySelector('#cu-notes').value.trim(), updatedAt: serverTimestamp() });
+            await app.log('CUSTOMER_NOTE_UPDATED', 'user', u.id, 'Updated internal customer note');
+            await app.refresh(['users']);
+            app.toast('Customer note saved.', 'success');
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Saving…');
+      }
+    });
+  };
+
+  root.querySelectorAll('[data-cust]').forEach(el => el.onclick = () => openCustDrawer(rows.find(x => x.id === el.dataset.cust)));
+  app.bindKebabMenus(root, (key) => {
+    const u = rows.find(x => x.id === key.replace('cust:', ''));
+    if (!u) return [];
+    const wa = app.buildWhatsAppUrl(u.phone, 'supportReply', { customerName: u.name || u.displayName || 'Customer', ticketId: 'Profile' });
+    return [
+      { label: 'View Profile', icon: 'eye', onClick: () => openCustDrawer(u) },
+      ...(wa ? [{ label: 'WhatsApp Customer', icon: 'message', href: wa }] : []),
+      ...(u.email ? [{ label: 'Email Customer', icon: 'file', href: `mailto:${u.email}` }] : [])
+    ];
   });
 }

@@ -27,7 +27,7 @@ export async function renderCoupons(root, { app }) {
     <div class="panel">
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Code</th><th>Discount</th><th>Min Order</th><th>Usage</th><th>Expiry</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th>Code</th><th>Discount</th><th>Min Order</th><th>Usage</th><th>Expiry</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${list.length ? list.map(c => {
               const expired = c.expiryDate && new Date(c.expiryDate + 'T23:59:59') < new Date();
@@ -38,10 +38,7 @@ export async function renderCoupons(root, { app }) {
                 <td>${Number(c.usedCount || 0)} / ${Number(c.usageLimit || 0) === 0 ? '∞' : c.usageLimit}</td>
                 <td class="text-sm">${c.expiryDate ? `${esc(fmtDate(c.expiryDate))}${expired ? ' <span class="badge badge-danger">Expired</span>' : ''}` : 'No expiry'}</td>
                 <td><span class="badge ${c.active !== false && !expired ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span></td>
-                <td class="text-right">
-                  <button class="icon-btn sm" data-cpedit="${esc(c.id)}">${icon('edit', 14)}</button>
-                  <button class="icon-btn sm text-danger" data-cpdel="${esc(c.id)}">${icon('trash', 14)}</button>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`cp:${c.id}`)}</td>
               </tr>`;
             }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No coupons created</strong></div></td></tr>`}
           </tbody>
@@ -51,10 +48,14 @@ export async function renderCoupons(root, { app }) {
   `;
 
   const openCouponModal = (c = null) => {
+    const draftKey = c ? `coupon:${c.id}` : 'coupon:new';
+    let draftCtl = null;
     app.openModal({
       title: c ? `Edit Coupon — ${c.id}` : 'Create Coupon',
       size: 'lg',
       body: `
+        <div id="cp-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="form-grid">
           <div class="field"><label>Coupon Code * (Uppercase)</label><input id="cp-code" class="mono" style="text-transform:uppercase" value="${esc(c?.code || c?.id || '')}" ${c ? 'disabled' : ''} placeholder="XCMEN10" /></div>
           <div class="field"><label>Discount Type</label><select id="cp-type"><option value="percentage" ${c?.discountType === 'percentage' ? 'selected' : ''}>Percentage (%)</option><option value="flat" ${c?.discountType === 'flat' ? 'selected' : ''}>Flat Amount</option></select></div>
@@ -68,10 +69,15 @@ export async function renderCoupons(root, { app }) {
         </div>
         <label class="switch"><input type="checkbox" id="cp-act" ${c?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
       `,
-      footer: `<button class="btn btn-secondary" id="cp-no">Cancel</button><button class="btn btn-primary" id="cp-yes">Save Coupon</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="cp-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="cp-no">Cancel</button><button class="btn btn-primary" id="cp-yes">Save Coupon</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#cp-draft-slot'), saveBtn: mf.querySelector('#cp-draft'),
+          getData: () => ({ code: mb.querySelector('#cp-code').value, type: mb.querySelector('#cp-type').value, val: mb.querySelector('#cp-val').value, max: mb.querySelector('#cp-max').value, min: mb.querySelector('#cp-min').value, exp: mb.querySelector('#cp-exp').value, lim: mb.querySelector('#cp-lim').value, per: mb.querySelector('#cp-per').value, cats: mb.querySelector('#cp-cats').value, act: mb.querySelector('#cp-act').checked }),
+          applyData: (d) => { if (!c) mb.querySelector('#cp-code').value = d.code || ''; if (d.type) mb.querySelector('#cp-type').value = d.type; mb.querySelector('#cp-val').value = d.val ?? 10; mb.querySelector('#cp-max').value = d.max ?? ''; mb.querySelector('#cp-min').value = d.min ?? 0; mb.querySelector('#cp-exp').value = d.exp || ''; mb.querySelector('#cp-lim').value = d.lim ?? 0; mb.querySelector('#cp-per').value = d.per ?? 1; mb.querySelector('#cp-cats').value = d.cats || ''; mb.querySelector('#cp-act').checked = d.act !== false; }
+        });
         mf.querySelector('#cp-no').onclick = app.closeModal;
-        mf.querySelector('#cp-yes').onclick = async () => {
+        mf.querySelector('#cp-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const code = mb.querySelector('#cp-code').value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
           const discountValue = Number(mb.querySelector('#cp-val').value || 0);
           if (!code || discountValue <= 0) return app.toast('Valid code and discount value required.', 'warning');
@@ -89,22 +95,35 @@ export async function renderCoupons(root, { app }) {
           };
           try {
             await setDoc(doc(db, COLLECTIONS.coupons, code), c ? payload : { ...payload, createdAt: serverTimestamp() }, { merge: true });
+            draftCtl?.clear();
             await app.log(c ? 'COUPON_UPDATED' : 'COUPON_CREATED', 'coupon', code, `${payload.discountType} ${discountValue}`);
-            await app.refresh(['coupons']); app.closeModal(); renderCoupons(root, { app });
+            await app.refresh(['coupons']); app.closeModal(); app.toast('Coupon saved.', 'success'); renderCoupons(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
   root.querySelector('#cp-add').onclick = () => openCouponModal(null);
-  root.querySelectorAll('[data-cpedit]').forEach(b => b.onclick = () => openCouponModal(list.find(x => x.id === b.dataset.cpedit)));
-  root.querySelectorAll('[data-cpdel]').forEach(b => b.onclick = async () => {
-    const id = b.dataset.cpdel;
-    if (await app.confirmDialog({ title: 'Delete Coupon', message: `Delete coupon <code>${esc(id)}</code>?`, confirmText: 'Delete', danger: true })) {
-      await deleteDoc(doc(db, COLLECTIONS.coupons, id));
-      await app.log('COUPON_DELETED', 'coupon', id, `Deleted coupon ${id}`);
-      await app.refresh(['coupons']); renderCoupons(root, { app });
-    }
+
+  app.bindKebabMenus(root, (key) => {
+    const c = list.find(x => x.id === key.replace('cp:', ''));
+    if (!c) return [];
+    return [
+      { label: 'Edit Coupon', icon: 'edit', onClick: () => openCouponModal(c) },
+      { label: c.active !== false ? 'Deactivate' : 'Activate', icon: 'check', onClick: async () => { await updateDoc(doc(db, COLLECTIONS.coupons, c.id), { active: !(c.active !== false) }); await app.refresh(['coupons']); renderCoupons(root, { app }); } },
+      { separator: true },
+      {
+        label: 'Delete Coupon', icon: 'trash', variant: 'danger',
+        onClick: async () => {
+          if (await app.confirmDialog({ title: 'Delete Coupon', message: `Delete coupon <code>${esc(c.id)}</code>?`, confirmText: 'Delete', danger: true })) {
+            await deleteDoc(doc(db, COLLECTIONS.coupons, c.id));
+            await app.log('COUPON_DELETED', 'coupon', c.id, `Deleted coupon ${c.id}`);
+            await app.refresh(['coupons']); renderCoupons(root, { app });
+          }
+        }
+      }
+    ];
   });
 }
 
@@ -124,12 +143,14 @@ export async function renderMarketing(root, { app }) {
     };
   }
   const m = state.cache.marketing;
-  const saveMkt = async (msg) => {
-    await setDoc(doc(db, COLLECTIONS.settings, 'marketing'), { ...m, updatedAt: serverTimestamp() });
-    await app.log('MARKETING_UPDATED', 'settings', 'marketing', msg);
-    app.toast(msg, 'success');
-    renderMarketing(root, { app });
-  };
+  const saveMkt = (msg, btn = null) => app.withBtnLoading(btn, async () => {
+    try {
+      await setDoc(doc(db, COLLECTIONS.settings, 'marketing'), { ...m, updatedAt: serverTimestamp() });
+      await app.log('MARKETING_UPDATED', 'settings', 'marketing', msg);
+      app.toast(msg, 'success');
+      renderMarketing(root, { app });
+    } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+  }, 'Saving…');
 
   root.innerHTML = `
     <div class="view-header">
@@ -156,7 +177,7 @@ export async function renderMarketing(root, { app }) {
       <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Campaign</th><th>Discount</th><th>Ends</th><th>Styles</th><th>Status</th><th></th></tr></thead><tbody>
         ${(m.flashSales || []).map((f, i) => `<tr><td><strong>${esc(f.name)}</strong></td><td>${f.discount}%</td><td>${esc(f.endDate || '—')}</td><td class="mono text-xs">${esc((f.styleCodes || []).join(', ') || 'All')}</td><td><span class="badge ${f.active ? 'badge-success' : 'badge-danger'}">${f.active ? 'Active' : 'Paused'}</span></td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-fsdel="${i}">Remove</button></td></tr>`).join('') || `<tr><td colspan="6" class="text-muted text-center" style="padding:18px">No flash sales configured.</td></tr>`}
       </tbody></table></div>`;
-    body.querySelector('#fs-add').onclick = () => {
+    body.querySelector('#fs-add').onclick = (e) => {
       const name = body.querySelector('#fs-name').value.trim();
       if (!name) return app.toast('Campaign name required.', 'warning');
       m.flashSales = [...(m.flashSales || []), {
@@ -164,9 +185,9 @@ export async function renderMarketing(root, { app }) {
         startDate: toInputDate(new Date()), endDate: body.querySelector('#fs-end').value,
         styleCodes: body.querySelector('#fs-codes').value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean), active: true
       }];
-      saveMkt(`Added flash sale: ${name}`);
+      saveMkt(`Added flash sale: ${name}`, e.currentTarget);
     };
-    body.querySelectorAll('[data-fsdel]').forEach(b => b.onclick = () => { m.flashSales.splice(Number(b.dataset.fsdel), 1); saveMkt('Removed flash sale'); });
+    body.querySelectorAll('[data-fsdel]').forEach(b => b.onclick = (e) => { m.flashSales.splice(Number(b.dataset.fsdel), 1); saveMkt('Removed flash sale', e.currentTarget); });
   } else if (mktTab === 'bundles') {
     body.innerHTML = `
       <div class="grid-2">
@@ -192,28 +213,28 @@ export async function renderMarketing(root, { app }) {
           ${(m.bxgy || []).map((x, i) => `<div class="alert alert-neutral" style="display:flex;justify-content:space-between"><span><strong>${esc(x.title)}</strong> (Buy ${x.buyQty} Get ${x.getQty})</span><button class="link-btn text-danger" data-bxdel="${i}">Remove</button></div>`).join('')}
         </div>
       </div>`;
-    body.querySelector('#bn-add').onclick = () => {
+    body.querySelector('#bn-add').onclick = (e) => {
       const title = body.querySelector('#bn-title').value.trim(); if (!title) return;
       m.bundles = [...(m.bundles || []), { title, minQty: Number(body.querySelector('#bn-qty').value), discountValue: Number(body.querySelector('#bn-val').value), discountType: body.querySelector('#bn-type').value, active: true }];
-      saveMkt('Bundle offer saved');
+      saveMkt('Bundle offer saved', e.currentTarget);
     };
-    body.querySelector('#bx-add').onclick = () => {
+    body.querySelector('#bx-add').onclick = (e) => {
       const title = body.querySelector('#bx-title').value.trim(); if (!title) return;
       m.bxgy = [...(m.bxgy || []), { title, buyQty: Number(body.querySelector('#bx-x').value), getQty: Number(body.querySelector('#bx-y').value), active: true }];
-      saveMkt('Buy X Get Y rule saved');
+      saveMkt('Buy X Get Y rule saved', e.currentTarget);
     };
-    body.querySelectorAll('[data-bndel]').forEach(b => b.onclick = () => { m.bundles.splice(Number(b.dataset.bndel), 1); saveMkt('Bundle removed'); });
-    body.querySelectorAll('[data-bxdel]').forEach(b => b.onclick = () => { m.bxgy.splice(Number(b.dataset.bxdel), 1); saveMkt('BXGY removed'); });
+    body.querySelectorAll('[data-bndel]').forEach(b => b.onclick = (e) => { m.bundles.splice(Number(b.dataset.bndel), 1); saveMkt('Bundle removed', e.currentTarget); });
+    body.querySelectorAll('[data-bxdel]').forEach(b => b.onclick = (e) => { m.bxgy.splice(Number(b.dataset.bxdel), 1); saveMkt('BXGY removed', e.currentTarget); });
   } else if (mktTab === 'collections') {
     const colKeys = [['newArrivals','New Arrivals'],['bestsellers','Bestsellers'],['trending','Trending'],['sale','Sale'],['featured','Featured'],['limitedStock','Limited Stock']];
     body.innerHTML = colKeys.map(([k, lbl]) => `
       <div class="field"><label>${lbl} — Style Codes or Product IDs (comma separated)</label>
       <input data-col="${k}" value="${esc((m.collections?.[k] || []).join(', '))}" placeholder="XC101, XC102" /></div>`).join('')
       + `<button class="btn btn-primary" id="col-save">Save Collections</button>`;
-    body.querySelector('#col-save').onclick = () => {
+    body.querySelector('#col-save').onclick = (e) => {
       m.collections = {};
       body.querySelectorAll('[data-col]').forEach(inp => { m.collections[inp.dataset.col] = inp.value.split(',').map(x => x.trim()).filter(Boolean); });
-      saveMkt('Curated collections updated');
+      saveMkt('Curated collections updated', e.currentTarget);
     };
   } else {
     const l = m.loyalty || {};
@@ -228,7 +249,7 @@ export async function renderMarketing(root, { app }) {
       </div>
       <label class="switch mb-3"><input type="checkbox" id="ly-en" ${l.enabled ? 'checked' : ''} /><span class="switch-track"></span><span>Enable Loyalty &amp; Referral Schema Config</span></label><br/>
       <button class="btn btn-primary" id="ly-save">Save Loyalty Config</button>`;
-    body.querySelector('#ly-save').onclick = () => {
+    body.querySelector('#ly-save').onclick = (e) => {
       m.loyalty = {
         enabled: body.querySelector('#ly-en').checked,
         pointsPer100: Number(body.querySelector('#ly-earn').value || 0),
@@ -237,7 +258,7 @@ export async function renderMarketing(root, { app }) {
         minRedeemPoints: Number(body.querySelector('#ly-min').value || 0),
         expiryDays: Number(body.querySelector('#ly-exp').value || 180)
       };
-      saveMkt('Loyalty & referral settings saved');
+      saveMkt('Loyalty & referral settings saved', e.currentTarget);
     };
   }
 }
@@ -378,7 +399,7 @@ export async function renderHomepage(root, { app }) {
     renderBans();
   };
 
-  root.querySelector('#hp-save').onclick = async () => {
+  root.querySelector('#hp-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
     hp.announcementDurationSec = Number(root.querySelector('#hp-ann-dur').value || 4);
     hp.hero = {
       active: root.querySelector('#hp-hero-act').checked,
@@ -401,10 +422,53 @@ export async function renderHomepage(root, { app }) {
     try {
       await setDoc(doc(db, COLLECTIONS.settings, 'homepage'), { ...hp, updatedAt: serverTimestamp() });
       state.cache.homepage = hp;
+      hpDraft.clear();
       await app.log('HOMEPAGE_UPDATED', 'settings', 'homepage', 'Published homepage layout updates');
       app.toast('Homepage saved & live for storefront.', 'success');
     } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-  };
+  }, 'Publishing…');
+
+  const hpDraftBtn = document.createElement('button');
+  hpDraftBtn.type = 'button';
+  hpDraftBtn.className = 'btn btn-secondary';
+  hpDraftBtn.innerHTML = `${icon('save', 14)} Save Draft`;
+  root.querySelector('#hp-save').before(hpDraftBtn);
+  const hpDraftSlot = document.createElement('div');
+  root.querySelector('.view-header').after(hpDraftSlot);
+  const hpDraft = app.attachFormDraft(root, {
+    key: 'settings:homepage',
+    bannerHost: hpDraftSlot,
+    saveBtn: hpDraftBtn,
+    getData: () => ({
+      dur: root.querySelector('#hp-ann-dur').value,
+      hero: {
+        active: root.querySelector('#hp-hero-act').checked,
+        eyebrow: root.querySelector('#hp-h-eye').value,
+        headline: root.querySelector('#hp-h-head').value,
+        subheadline: root.querySelector('#hp-h-sub').value,
+        imageUrl: root.querySelector('#hp-h-img').value,
+        ctaText: root.querySelector('#hp-h-ctat').value,
+        ctaUrl: root.querySelector('#hp-h-ctau').value
+      },
+      announcements: hp.announcements,
+      banners: hp.banners,
+      featuredCategoryIds: [...root.querySelectorAll('[data-fcat]:checked')].map(el => el.dataset.fcat)
+    }),
+    applyData: (d) => {
+      if (d.dur) root.querySelector('#hp-ann-dur').value = d.dur;
+      if (d.hero) {
+        root.querySelector('#hp-hero-act').checked = d.hero.active !== false;
+        root.querySelector('#hp-h-eye').value = d.hero.eyebrow || '';
+        root.querySelector('#hp-h-head').value = d.hero.headline || '';
+        root.querySelector('#hp-h-sub').value = d.hero.subheadline || '';
+        root.querySelector('#hp-h-img').value = d.hero.imageUrl || '';
+        root.querySelector('#hp-h-ctat').value = d.hero.ctaText || '';
+        root.querySelector('#hp-h-ctau').value = d.hero.ctaUrl || '';
+      }
+      if (Array.isArray(d.announcements)) { hp.announcements = d.announcements; renderAnns(); }
+      if (Array.isArray(d.banners)) { hp.banners = d.banners; renderBans(); }
+    }
+  });
 }
 
 // ============================================================================
@@ -416,8 +480,13 @@ export async function renderStoreSettings(root, { app }) {
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta"><h2>Store Settings</h2><p>Saved to <code>settings/store</code>. Changing the Store Name updates headers, titles, invoices, receipts, WhatsApp templates &amp; policies live.</p></div>
-      <button class="btn btn-primary" id="st-save">Save Store Settings</button>
+      <div class="btn-row">
+        <span class="draft-status-pill hidden" data-draft-indicator></span>
+        <button type="button" class="btn btn-secondary" id="st-draft">${icon('save', 14)} Save Draft</button>
+        <button class="btn btn-primary" id="st-save">Save Store Settings</button>
+      </div>
     </div>
+    <div id="st-draft-slot"></div>
 
     <div class="grid-2">
       <div class="panel">
@@ -469,47 +538,81 @@ export async function renderStoreSettings(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#st-save').onclick = async () => {
+  const readStoreForm = () => ({
+    storeName: root.querySelector('#st-name').value.trim() || 'XC MEN',
+    logoUrl: root.querySelector('#st-logo').value.trim(),
+    description: root.querySelector('#st-desc').value.trim(),
+    address: root.querySelector('#st-addr').value.trim(),
+    supportPhone: root.querySelector('#st-phone').value.trim(),
+    supportWhatsApp: root.querySelector('#st-wa').value.trim(),
+    supportEmail: root.querySelector('#st-email').value.trim(),
+    supportHours: root.querySelector('#st-hours').value.trim(),
+    currencyCode: root.querySelector('#st-cur-code').value.trim() || 'INR',
+    currencySymbol: root.querySelector('#st-cur-sym').value.trim() || '₹',
+    freeShippingThreshold: Number(root.querySelector('#st-free-sh').value || 0),
+    flatShippingFee: Number(root.querySelector('#st-flat-sh').value || 0),
+    upiId: root.querySelector('#st-upi-id').value.trim(),
+    upiAccountName: root.querySelector('#st-upi-name').value.trim(),
+    taxRate: Number(root.querySelector('#st-tax').value || 0),
+    gstNumber: root.querySelector('#st-gst').value.trim(),
+    codEnabled: root.querySelector('#st-cod').checked,
+    upiEnabled: root.querySelector('#st-upi').checked,
+    taxInclusive: root.querySelector('#st-tax-inc').checked,
+    invoiceFooter: root.querySelector('#st-inv-foot').value.trim(),
+    maintenanceMode: root.querySelector('#st-maint').checked,
+    whatsappTemplates: {
+      ...DEFAULT_STORE_SETTINGS.whatsappTemplates,
+      orderConfirmed: root.querySelector('#st-wa-conf').value.trim(),
+      orderShipped: root.querySelector('#st-wa-ship').value.trim()
+    }
+  });
+
+  const stDraft = app.attachFormDraft(root, {
+    key: 'settings:store', bannerHost: root.querySelector('#st-draft-slot'), saveBtn: root.querySelector('#st-draft'),
+    getData: readStoreForm,
+    applyData: (d) => {
+      root.querySelector('#st-name').value = d.storeName || 'XC MEN';
+      root.querySelector('#st-logo').value = d.logoUrl || '';
+      root.querySelector('#st-desc').value = d.description || '';
+      root.querySelector('#st-addr').value = d.address || '';
+      root.querySelector('#st-phone').value = d.supportPhone || '';
+      root.querySelector('#st-wa').value = d.supportWhatsApp || '';
+      root.querySelector('#st-email').value = d.supportEmail || '';
+      root.querySelector('#st-hours').value = d.supportHours || '';
+      root.querySelector('#st-cur-code').value = d.currencyCode || 'INR';
+      root.querySelector('#st-cur-sym').value = d.currencySymbol || '₹';
+      root.querySelector('#st-free-sh').value = d.freeShippingThreshold ?? 1499;
+      root.querySelector('#st-flat-sh').value = d.flatShippingFee ?? 99;
+      root.querySelector('#st-upi-id').value = d.upiId || '';
+      root.querySelector('#st-upi-name').value = d.upiAccountName || '';
+      root.querySelector('#st-tax').value = d.taxRate ?? 5;
+      root.querySelector('#st-gst').value = d.gstNumber || '';
+      root.querySelector('#st-cod').checked = d.codEnabled !== false;
+      root.querySelector('#st-upi').checked = d.upiEnabled !== false;
+      root.querySelector('#st-tax-inc').checked = d.taxInclusive !== false;
+      root.querySelector('#st-inv-foot').value = d.invoiceFooter || '';
+      root.querySelector('#st-maint').checked = !!d.maintenanceMode;
+      if (d.whatsappTemplates) {
+        root.querySelector('#st-wa-conf').value = d.whatsappTemplates.orderConfirmed || '';
+        root.querySelector('#st-wa-ship').value = d.whatsappTemplates.orderShipped || '';
+      }
+    }
+  });
+
+  root.querySelector('#st-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
     const prevName = app.state.store.storeName;
-    const payload = {
-      storeName: root.querySelector('#st-name').value.trim() || 'XC MEN',
-      logoUrl: root.querySelector('#st-logo').value.trim(),
-      description: root.querySelector('#st-desc').value.trim(),
-      address: root.querySelector('#st-addr').value.trim(),
-      supportPhone: root.querySelector('#st-phone').value.trim(),
-      supportWhatsApp: root.querySelector('#st-wa').value.trim(),
-      supportEmail: root.querySelector('#st-email').value.trim(),
-      supportHours: root.querySelector('#st-hours').value.trim(),
-      currencyCode: root.querySelector('#st-cur-code').value.trim() || 'INR',
-      currencySymbol: root.querySelector('#st-cur-sym').value.trim() || '₹',
-      freeShippingThreshold: Number(root.querySelector('#st-free-sh').value || 0),
-      flatShippingFee: Number(root.querySelector('#st-flat-sh').value || 0),
-      upiId: root.querySelector('#st-upi-id').value.trim(),
-      upiAccountName: root.querySelector('#st-upi-name').value.trim(),
-      taxRate: Number(root.querySelector('#st-tax').value || 0),
-      gstNumber: root.querySelector('#st-gst').value.trim(),
-      codEnabled: root.querySelector('#st-cod').checked,
-      upiEnabled: root.querySelector('#st-upi').checked,
-      taxInclusive: root.querySelector('#st-tax-inc').checked,
-      invoiceFooter: root.querySelector('#st-inv-foot').value.trim(),
-      maintenanceMode: root.querySelector('#st-maint').checked,
-      whatsappTemplates: {
-        ...DEFAULT_STORE_SETTINGS.whatsappTemplates,
-        orderConfirmed: root.querySelector('#st-wa-conf').value.trim(),
-        orderShipped: root.querySelector('#st-wa-ship').value.trim()
-      },
-      updatedAt: serverTimestamp()
-    };
+    const payload = { ...readStoreForm(), updatedAt: serverTimestamp() };
     try {
       await setDoc(doc(db, COLLECTIONS.settings, 'store'), payload, { merge: true });
+      stDraft.clear();
       await app.log('STORE_SETTINGS_UPDATED', 'settings', 'store', `Store name: ${prevName} → ${payload.storeName}`, { storeName: prevName }, { storeName: payload.storeName });
       app.toast(`Settings saved! Store name is now "${payload.storeName}".`, 'success');
     } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-  };
+  }, 'Saving…');
 }
 
 // ============================================================================
-// 5. SHIPPING ZONES & PIN CODE RESTRICTIONS
+// 5. SHIPPING ZONES & PIN CODE RESTRICTIONS (Kebab + Draft + Loader)
 // ============================================================================
 export async function renderShippingZones(root, { app }) {
   const { state, fmtMoney } = app;
@@ -533,7 +636,7 @@ export async function renderShippingZones(root, { app }) {
     <div class="panel">
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Zone Name</th><th>Supported PINs</th><th>Blocked PINs</th><th class="num">Fee</th><th class="num">Free Above</th><th>ETA</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th>Zone Name</th><th>Supported PINs</th><th>Blocked PINs</th><th class="num">Fee</th><th class="num">Free Above</th><th>ETA</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${zones.length ? zones.map(z => `<tr>
               <td><strong>${esc(z.name)}</strong></td>
@@ -543,10 +646,7 @@ export async function renderShippingZones(root, { app }) {
               <td class="num">${esc(fmtMoney(z.freeThreshold || 0))}</td>
               <td class="text-sm">${esc(z.eta || '3–7 days')}</td>
               <td><span class="badge ${z.active !== false ? 'badge-success' : 'badge-danger'}">${z.active !== false ? 'Active' : 'Inactive'}</span></td>
-              <td class="text-right">
-                <button class="icon-btn sm" data-szedit="${esc(z.id)}">${icon('edit', 14)}</button>
-                <button class="icon-btn sm text-danger" data-szdel="${esc(z.id)}">${icon('trash', 14)}</button>
-              </td>
+              <td class="text-right">${app.renderKebabTrigger(`zn:${z.id}`)}</td>
             </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No shipping zones defined</strong></div></td></tr>`}
           </tbody>
         </table>
@@ -568,9 +668,13 @@ export async function renderShippingZones(root, { app }) {
   };
 
   const openZoneModal = (z = null) => {
+    const draftKey = z ? `zone:${z.id}` : 'zone:new';
+    let draftCtl = null;
     app.openModal({
       title: z ? `Edit Zone — ${z.name}` : 'Add Shipping Zone',
       body: `
+        <div id="zn-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="form-grid">
           <div class="field col-span-2"><label>Zone Name *</label><input id="zn-name" value="${esc(z?.name || '')}" placeholder="South India Express" /></div>
           <div class="field"><label>Shipping Fee</label><input id="zn-fee" type="number" min="0" value="${z?.shippingFee ?? 99}" /></div>
@@ -581,11 +685,16 @@ export async function renderShippingZones(root, { app }) {
         </div>
         <label class="switch"><input type="checkbox" id="zn-act" ${z?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
       `,
-      footer: `<button class="btn btn-secondary" id="zn-no">Cancel</button><button class="btn btn-primary" id="zn-yes">Save Zone</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="zn-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="zn-no">Cancel</button><button class="btn btn-primary" id="zn-yes">Save Zone</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#zn-draft-slot'), saveBtn: mf.querySelector('#zn-draft'),
+          getData: () => ({ name: mb.querySelector('#zn-name').value, fee: mb.querySelector('#zn-fee').value, free: mb.querySelector('#zn-free').value, eta: mb.querySelector('#zn-eta').value, sup: mb.querySelector('#zn-sup').value, blk: mb.querySelector('#zn-blk').value, act: mb.querySelector('#zn-act').checked }),
+          applyData: (d) => { mb.querySelector('#zn-name').value = d.name || ''; mb.querySelector('#zn-fee').value = d.fee ?? 99; mb.querySelector('#zn-free').value = d.free ?? 1499; mb.querySelector('#zn-eta').value = d.eta || ''; mb.querySelector('#zn-sup').value = d.sup || ''; mb.querySelector('#zn-blk').value = d.blk || ''; mb.querySelector('#zn-act').checked = d.act !== false; }
+        });
         mf.querySelector('#zn-no').onclick = app.closeModal;
-        mf.querySelector('#zn-yes').onclick = async () => {
-          const name = mb.querySelector('#zn-name').value.trim(); if (!name) return;
+        mf.querySelector('#zn-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const name = mb.querySelector('#zn-name').value.trim(); if (!name) return app.toast('Zone name required.', 'warning');
           const payload = {
             name, shippingFee: Number(mb.querySelector('#zn-fee').value || 0),
             freeThreshold: Number(mb.querySelector('#zn-free').value || 0),
@@ -596,23 +705,37 @@ export async function renderShippingZones(root, { app }) {
           };
           if (z) await updateDoc(doc(db, COLLECTIONS.shippingZones, z.id), payload);
           else await addDoc(collection(db, COLLECTIONS.shippingZones), { ...payload, createdAt: serverTimestamp() });
-          await app.refresh(['shippingZones']); app.closeModal(); renderShippingZones(root, { app });
-        };
-      }
+          draftCtl?.clear();
+          await app.refresh(['shippingZones']); app.closeModal(); app.toast('Shipping zone saved.', 'success'); renderShippingZones(root, { app });
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
   root.querySelector('#sz-add').onclick = () => openZoneModal(null);
-  root.querySelectorAll('[data-szedit]').forEach(b => b.onclick = () => openZoneModal(zones.find(x => x.id === b.dataset.szedit)));
-  root.querySelectorAll('[data-szdel]').forEach(b => b.onclick = async () => {
-    if (await app.confirmDialog({ title: 'Delete Zone', message: 'Delete this shipping zone?', confirmText: 'Delete', danger: true })) {
-      await deleteDoc(doc(db, COLLECTIONS.shippingZones, b.dataset.szdel));
-      await app.refresh(['shippingZones']); renderShippingZones(root, { app });
-    }
+
+  app.bindKebabMenus(root, (key) => {
+    const z = zones.find(x => x.id === key.replace('zn:', ''));
+    if (!z) return [];
+    return [
+      { label: 'Edit Zone', icon: 'edit', onClick: () => openZoneModal(z) },
+      { label: z.active !== false ? 'Deactivate' : 'Activate', icon: 'check', onClick: async () => { await updateDoc(doc(db, COLLECTIONS.shippingZones, z.id), { active: !(z.active !== false) }); await app.refresh(['shippingZones']); renderShippingZones(root, { app }); } },
+      { separator: true },
+      {
+        label: 'Delete Zone', icon: 'trash', variant: 'danger',
+        onClick: async () => {
+          if (await app.confirmDialog({ title: 'Delete Zone', message: `Delete shipping zone <strong>${esc(z.name)}</strong>?`, confirmText: 'Delete', danger: true })) {
+            await deleteDoc(doc(db, COLLECTIONS.shippingZones, z.id));
+            await app.refresh(['shippingZones']); renderShippingZones(root, { app });
+          }
+        }
+      }
+    ];
   });
 }
 
 // ============================================================================
-// 6. REVIEWS MODERATION
+// 6. REVIEWS MODERATION (Kebab menu)
 // ============================================================================
 let revTab = 'pending';
 export async function renderReviews(root, { app }) {
@@ -624,36 +747,31 @@ export async function renderReviews(root, { app }) {
       ${['pending','approved','rejected'].map(st => `<button class="tab-btn ${revTab === st ? 'active' : ''}" data-rt="${st}">${st[0].toUpperCase() + st.slice(1)} <span class="tab-count">${state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === st).length}</span></button>`).join('')}
     </div>
     <div class="panel"><div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Product</th><th>Customer</th><th>Rating</th><th>Review</th><th class="text-right">Action</th></tr></thead>
+      <thead><tr><th>Product</th><th>Customer</th><th>Rating</th><th>Review</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${rows.length ? rows.map(r => `<tr>
           <td class="fw-600">${esc(r.productTitle || r.productId || '—')}</td>
           <td>${esc(r.customerName || 'Customer')}</td>
           <td class="text-accent fw-700">${'★'.repeat(Math.min(5, Math.max(1, Number(r.rating || 5))))}</td>
           <td class="text-sm" style="max-width:340px">${esc(r.comment || r.text || '')}</td>
-          <td class="text-right"><div class="btn-row" style="justify-content:flex-end">
-            ${revTab !== 'approved' ? `<button class="btn btn-sm btn-success" data-rv="approved:${esc(r.id)}">Approve</button>` : ''}
-            ${revTab !== 'rejected' ? `<button class="btn btn-sm btn-secondary" data-rv="rejected:${esc(r.id)}">Reject</button>` : ''}
-            <button class="icon-btn sm text-danger" data-rvdel="${esc(r.id)}">${icon('trash', 14)}</button>
-          </div></td>
+          <td class="text-right">${app.renderKebabTrigger(`rv:${r.id}`)}</td>
         </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No ${revTab} reviews</strong></div></td></tr>`}
       </tbody>
     </table></div></div>`;
   root.querySelectorAll('[data-rt]').forEach(b => b.onclick = () => { revTab = b.dataset.rt; renderReviews(root, { app }); });
-  root.querySelectorAll('[data-rv]').forEach(b => b.onclick = async () => {
-    const [status, id] = b.dataset.rv.split(':');
-    await updateDoc(doc(db, COLLECTIONS.reviews, id), { status, moderatedBy: state.admin.email, updatedAt: serverTimestamp() });
-    await app.log('REVIEW_MODERATED', 'review', id, `Review marked ${status}`);
-    await app.refresh(['reviews']); renderReviews(root, { app });
-  });
-  root.querySelectorAll('[data-rvdel]').forEach(b => b.onclick = async () => {
-    await deleteDoc(doc(db, COLLECTIONS.reviews, b.dataset.rvdel));
-    await app.refresh(['reviews']); renderReviews(root, { app });
+  app.bindKebabMenus(root, (key) => {
+    const id = key.replace('rv:', '');
+    return [
+      ...(revTab !== 'approved' ? [{ label: 'Approve Review', icon: 'check', variant: 'success', onClick: async () => { await updateDoc(doc(db, COLLECTIONS.reviews, id), { status: 'approved', moderatedBy: state.admin.email, updatedAt: serverTimestamp() }); await app.log('REVIEW_MODERATED', 'review', id, 'Review marked approved'); await app.refresh(['reviews']); renderReviews(root, { app }); } }] : []),
+      ...(revTab !== 'rejected' ? [{ label: 'Reject Review', icon: 'edit', onClick: async () => { await updateDoc(doc(db, COLLECTIONS.reviews, id), { status: 'rejected', moderatedBy: state.admin.email, updatedAt: serverTimestamp() }); await app.log('REVIEW_MODERATED', 'review', id, 'Review marked rejected'); await app.refresh(['reviews']); renderReviews(root, { app }); } }] : []),
+      { separator: true },
+      { label: 'Delete Review', icon: 'trash', variant: 'danger', onClick: async () => { await deleteDoc(doc(db, COLLECTIONS.reviews, id)); await app.refresh(['reviews']); renderReviews(root, { app }); } }
+    ];
   });
 }
 
 // ============================================================================
-// 7. CUSTOMER NOTIFICATIONS
+// 7. CUSTOMER NOTIFICATIONS (Draft + Loader)
 // ============================================================================
 export async function renderNotifications(root, { app }) {
   const { state } = app;
@@ -676,31 +794,43 @@ export async function renderNotifications(root, { app }) {
         </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No notification records yet</strong></div></td></tr>`}
       </tbody>
     </table></div></div>`;
-  root.querySelector('#nf-add').onclick = () => app.openModal({
-    title: 'Queue Customer Notification',
-    body: `
-      <div class="field"><label>Type</label><select id="nf-t"><option>order_update</option><option>shipment_update</option><option>back_in_stock</option><option>price_drop</option><option>return_update</option><option>refund_update</option></select></div>
-      <div class="field"><label>Customer UID / Email</label><input id="nf-r" placeholder="user@example.com or UID" /></div>
-      <div class="field"><label>Message</label><textarea id="nf-m" rows="3"></textarea></div>
-    `,
-    footer: `<button class="btn btn-secondary" id="nf-no">Cancel</button><button class="btn btn-primary" id="nf-yes">Queue Record</button>`,
-    onMount: (mb, mf) => {
-      mf.querySelector('#nf-no').onclick = app.closeModal;
-      mf.querySelector('#nf-yes').onclick = async () => {
-        const message = mb.querySelector('#nf-m').value.trim(); if (!message) return;
-        await addDoc(collection(db, COLLECTIONS.notifications), {
-          type: mb.querySelector('#nf-t').value, recipient: mb.querySelector('#nf-r').value.trim(),
-          userId: mb.querySelector('#nf-r').value.trim(), message, deliveryStatus: 'Queued (In-App)',
-          read: false, createdAt: serverTimestamp(), createdAtMs: Date.now()
+  root.querySelector('#nf-add').onclick = () => {
+    let draftCtl = null;
+    app.openModal({
+      title: 'Queue Customer Notification',
+      body: `
+        <div id="nf-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+        <div class="field"><label>Type</label><select id="nf-t"><option>order_update</option><option>shipment_update</option><option>back_in_stock</option><option>price_drop</option><option>return_update</option><option>refund_update</option></select></div>
+        <div class="field"><label>Customer UID / Email</label><input id="nf-r" placeholder="user@example.com or UID" /></div>
+        <div class="field"><label>Message</label><textarea id="nf-m" rows="3"></textarea></div>
+      `,
+      footer: `<button type="button" class="btn btn-secondary" id="nf-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="nf-no">Cancel</button><button class="btn btn-primary" id="nf-yes">Queue Record</button>`,
+      onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: 'notification:new', bannerHost: mb.querySelector('#nf-draft-slot'), saveBtn: mf.querySelector('#nf-draft'),
+          getData: () => ({ t: mb.querySelector('#nf-t').value, r: mb.querySelector('#nf-r').value, m: mb.querySelector('#nf-m').value }),
+          applyData: (d) => { if (d.t) mb.querySelector('#nf-t').value = d.t; mb.querySelector('#nf-r').value = d.r || ''; mb.querySelector('#nf-m').value = d.m || ''; }
         });
-        await app.refresh(['notifications']); app.closeModal(); renderNotifications(root, { app });
-      };
-    }
-  });
+        mf.querySelector('#nf-no').onclick = app.closeModal;
+        mf.querySelector('#nf-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const message = mb.querySelector('#nf-m').value.trim(); if (!message) return app.toast('Message is required.', 'warning');
+          await addDoc(collection(db, COLLECTIONS.notifications), {
+            type: mb.querySelector('#nf-t').value, recipient: mb.querySelector('#nf-r').value.trim(),
+            userId: mb.querySelector('#nf-r').value.trim(), message, deliveryStatus: 'Queued (In-App)',
+            read: false, createdAt: serverTimestamp(), createdAtMs: Date.now()
+          });
+          draftCtl?.clear();
+          await app.refresh(['notifications']); app.closeModal(); app.toast('Notification queued.', 'success'); renderNotifications(root, { app });
+        }, 'Queueing…');
+      },
+      onClose: () => draftCtl?.destroy()
+    });
+  };
 }
 
 // ============================================================================
-// 8. CUSTOMER SUPPORT & ENQUIRIES
+// 8. CUSTOMER SUPPORT & ENQUIRIES (Kebab + Draft + Loader)
 // ============================================================================
 const TICKET_STATUSES = ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Closed'];
 export async function renderSupport(root, { app }) {
@@ -712,7 +842,7 @@ export async function renderSupport(root, { app }) {
       <button class="btn btn-primary" id="tk-add">${icon('plus', 15)} Log Enquiry</button>
     </div>
     <div class="panel"><div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Ticket</th><th>Customer</th><th>Category / Order</th><th>Message</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+      <thead><tr><th>Ticket</th><th>Customer</th><th>Category / Order</th><th>Message</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${list.length ? list.map(t => `<tr>
           <td class="mono text-xs">${esc(t.id.slice(0, 8))}</td>
@@ -720,41 +850,56 @@ export async function renderSupport(root, { app }) {
           <td class="text-sm">${esc(t.category || 'General')}${t.orderRef ? `<div class="mono text-xs">#${esc(t.orderRef)}</div>` : ''}</td>
           <td class="text-sm truncate" style="max-width:260px">${esc(t.message || '')}</td>
           <td><span class="badge ${badgeClassForStatus(t.status)}">${esc(t.status || 'Open')}</span></td>
-          <td class="text-right"><button class="btn btn-sm btn-secondary" data-tk="${esc(t.id)}">Manage</button></td>
+          <td class="text-right">${app.renderKebabTrigger(`tk:${t.id}`)}</td>
         </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No support tickets open</strong></div></td></tr>`}
       </tbody>
     </table></div></div>`;
-  root.querySelector('#tk-add').onclick = () => app.openModal({
-    title: 'Log Customer Enquiry',
-    body: `
-      <div class="form-grid">
-        <div class="field"><label>Customer Name</label><input id="tkn-name" /></div>
-        <div class="field"><label>Phone / WhatsApp</label><input id="tkn-phone" /></div>
-        <div class="field"><label>Email</label><input id="tkn-email" type="email" /></div>
-        <div class="field"><label>Order Ref (Optional)</label><input id="tkn-ord" /></div>
-      </div>
-      <div class="field"><label>Category</label><select id="tkn-cat"><option>Order Status</option><option>Sizing & Fit</option><option>Returns & Exchange</option><option>Payment / UPI</option><option>Other</option></select></div>
-      <div class="field"><label>Message</label><textarea id="tkn-msg" rows="3"></textarea></div>`,
-    footer: `<button class="btn btn-secondary" id="tkn-no">Cancel</button><button class="btn btn-primary" id="tkn-yes">Create Ticket</button>`,
-    onMount: (mb, mf) => {
-      mf.querySelector('#tkn-no').onclick = app.closeModal;
-      mf.querySelector('#tkn-yes').onclick = async () => {
-        await addDoc(collection(db, COLLECTIONS.supportTickets), {
-          customerName: mb.querySelector('#tkn-name').value.trim(), customerPhone: mb.querySelector('#tkn-phone').value.trim(),
-          customerEmail: mb.querySelector('#tkn-email').value.trim(), orderRef: mb.querySelector('#tkn-ord').value.trim(),
-          category: mb.querySelector('#tkn-cat').value, message: mb.querySelector('#tkn-msg').value.trim(),
-          status: 'Open', assignedTo: state.admin.email, createdAt: serverTimestamp(), createdAtMs: Date.now()
+  root.querySelector('#tk-add').onclick = () => {
+    let draftCtl = null;
+    app.openModal({
+      title: 'Log Customer Enquiry',
+      body: `
+        <div id="tkn-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+        <div class="form-grid">
+          <div class="field"><label>Customer Name</label><input id="tkn-name" /></div>
+          <div class="field"><label>Phone / WhatsApp</label><input id="tkn-phone" /></div>
+          <div class="field"><label>Email</label><input id="tkn-email" type="email" /></div>
+          <div class="field"><label>Order Ref (Optional)</label><input id="tkn-ord" /></div>
+        </div>
+        <div class="field"><label>Category</label><select id="tkn-cat"><option>Order Status</option><option>Sizing & Fit</option><option>Returns & Exchange</option><option>Payment / UPI</option><option>Other</option></select></div>
+        <div class="field"><label>Message</label><textarea id="tkn-msg" rows="3"></textarea></div>`,
+      footer: `<button type="button" class="btn btn-secondary" id="tkn-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="tkn-no">Cancel</button><button class="btn btn-primary" id="tkn-yes">Create Ticket</button>`,
+      onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: 'ticket:new', bannerHost: mb.querySelector('#tkn-draft-slot'), saveBtn: mf.querySelector('#tkn-draft'),
+          getData: () => ({ name: mb.querySelector('#tkn-name').value, phone: mb.querySelector('#tkn-phone').value, email: mb.querySelector('#tkn-email').value, ord: mb.querySelector('#tkn-ord').value, cat: mb.querySelector('#tkn-cat').value, msg: mb.querySelector('#tkn-msg').value }),
+          applyData: (d) => { mb.querySelector('#tkn-name').value = d.name || ''; mb.querySelector('#tkn-phone').value = d.phone || ''; mb.querySelector('#tkn-email').value = d.email || ''; mb.querySelector('#tkn-ord').value = d.ord || ''; if (d.cat) mb.querySelector('#tkn-cat').value = d.cat; mb.querySelector('#tkn-msg').value = d.msg || ''; }
         });
-        await app.refresh(['supportTickets']); app.closeModal(); renderSupport(root, { app });
-      };
-    }
-  });
-  root.querySelectorAll('[data-tk]').forEach(b => b.onclick = () => {
-    const t = list.find(x => x.id === b.dataset.tk);
+        mf.querySelector('#tkn-no').onclick = app.closeModal;
+        mf.querySelector('#tkn-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          await addDoc(collection(db, COLLECTIONS.supportTickets), {
+            customerName: mb.querySelector('#tkn-name').value.trim(), customerPhone: mb.querySelector('#tkn-phone').value.trim(),
+            customerEmail: mb.querySelector('#tkn-email').value.trim(), orderRef: mb.querySelector('#tkn-ord').value.trim(),
+            category: mb.querySelector('#tkn-cat').value, message: mb.querySelector('#tkn-msg').value.trim(),
+            status: 'Open', assignedTo: state.admin.email, createdAt: serverTimestamp(), createdAtMs: Date.now()
+          });
+          draftCtl?.clear();
+          await app.refresh(['supportTickets']); app.closeModal(); app.toast('Ticket logged.', 'success'); renderSupport(root, { app });
+        }, 'Creating…');
+      },
+      onClose: () => draftCtl?.destroy()
+    });
+  };
+
+  const openTicketModal = (t) => {
     const wa = app.buildWhatsAppUrl(t.customerPhone, 'supportReply', { customerName: t.customerName || 'Customer', ticketId: t.id.slice(0, 6) });
+    let draftCtl = null;
     app.openModal({
       title: `Ticket #${t.id.slice(0, 8)} — ${t.customerName || 'Customer'}`,
       body: `
+        <div id="tkm-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="alert alert-neutral">${esc(t.message || '')}</div>
         <div class="btn-row mb-3">
           ${wa ? `<a class="btn btn-sm btn-secondary" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp Customer</a>` : ''}
@@ -762,22 +907,40 @@ export async function renderSupport(root, { app }) {
         </div>
         <div class="field"><label>Status</label><select id="tkm-st">${TICKET_STATUSES.map(s => `<option ${t.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
         <div class="field"><label>Internal Notes / Resolution</label><textarea id="tkm-notes" rows="3">${esc(t.notes || '')}</textarea></div>`,
-      footer: `<button class="btn btn-secondary" id="tkm-no">Cancel</button><button class="btn btn-primary" id="tkm-yes">Update Ticket</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="tkm-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="tkm-no">Cancel</button><button class="btn btn-primary" id="tkm-yes">Update Ticket</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: `ticket:${t.id}`, bannerHost: mb.querySelector('#tkm-draft-slot'), saveBtn: mf.querySelector('#tkm-draft'),
+          getData: () => ({ st: mb.querySelector('#tkm-st').value, notes: mb.querySelector('#tkm-notes').value }),
+          applyData: (d) => { if (d.st) mb.querySelector('#tkm-st').value = d.st; mb.querySelector('#tkm-notes').value = d.notes || ''; }
+        });
         mf.querySelector('#tkm-no').onclick = app.closeModal;
-        mf.querySelector('#tkm-yes').onclick = async () => {
+        mf.querySelector('#tkm-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           await updateDoc(doc(db, COLLECTIONS.supportTickets, t.id), {
             status: mb.querySelector('#tkm-st').value, notes: mb.querySelector('#tkm-notes').value.trim(), updatedAt: serverTimestamp()
           });
-          await app.refresh(['supportTickets']); app.closeModal(); renderSupport(root, { app });
-        };
-      }
+          draftCtl?.clear();
+          await app.refresh(['supportTickets']); app.closeModal(); app.toast('Ticket updated.', 'success'); renderSupport(root, { app });
+        }, 'Updating…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
+  };
+
+  app.bindKebabMenus(root, (key) => {
+    const t = list.find(x => x.id === key.replace('tk:', ''));
+    if (!t) return [];
+    const wa = app.buildWhatsAppUrl(t.customerPhone, 'supportReply', { customerName: t.customerName || 'Customer', ticketId: t.id.slice(0, 6) });
+    return [
+      { label: 'Manage Ticket', icon: 'edit', onClick: () => openTicketModal(t) },
+      ...(wa ? [{ label: 'WhatsApp Customer', icon: 'message', href: wa }] : []),
+      ...(t.customerEmail ? [{ label: 'Email Customer', icon: 'file', href: `mailto:${t.customerEmail}` }] : [])
+    ];
   });
 }
 
 // ============================================================================
-// 9. POLICIES & CONTENT EDITOR (`settings/policies`)
+// 9. POLICIES & CONTENT EDITOR (`settings/policies` — Draft + Loader)
 // ============================================================================
 const POLICY_KEYS = [
   ['shipping', 'Shipping Policy'],
@@ -802,10 +965,13 @@ export async function renderPolicies(root, { app }) {
     <div class="view-header">
       <div class="view-header-meta"><h2>Policies &amp; Content</h2><p>Dynamic variables supported: <code>{{storeName}}</code>, <code>{{supportEmail}}</code>, <code>{{supportPhone}}</code>, <code>{{currency}}</code>.</p></div>
       <div class="btn-row">
+        <span class="draft-status-pill hidden" data-draft-indicator></span>
+        <button type="button" class="btn btn-secondary" id="pol-draft">${icon('save', 14)} Save Draft</button>
         <button class="btn btn-secondary" id="pol-preview">Preview Live</button>
         <button class="btn btn-primary" id="pol-save">Save Policy</button>
       </div>
     </div>
+    <div id="pol-draft-slot"></div>
     <div class="tabs">
       ${POLICY_KEYS.map(([k, lbl]) => `<button class="tab-btn ${activePolicy === k ? 'active' : ''}" data-pk="${k}">${lbl}</button>`).join('')}
     </div>
@@ -813,6 +979,12 @@ export async function renderPolicies(root, { app }) {
       <div class="text-xs text-muted mb-2">Last updated: ${esc(fmtDate(cur.updatedAt, true))}</div>
       <textarea id="pol-text" rows="14" placeholder="Write policy content using {{storeName}} so renaming the store updates policies automatically…">${esc(cur.content || '')}</textarea>
     </div></div>`;
+
+  const polDraft = app.attachFormDraft(root, {
+    key: `settings:policies:${activePolicy}`, bannerHost: root.querySelector('#pol-draft-slot'), saveBtn: root.querySelector('#pol-draft'),
+    getData: () => ({ content: root.querySelector('#pol-text').value }),
+    applyData: (d) => { root.querySelector('#pol-text').value = d.content || ''; }
+  });
 
   root.querySelectorAll('[data-pk]').forEach(b => b.onclick = () => { activePolicy = b.dataset.pk; renderPolicies(root, { app }); });
   const renderVars = (txt) => renderTemplate(txt, {
@@ -824,14 +996,15 @@ export async function renderPolicies(root, { app }) {
     size: 'lg',
     body: `<div style="white-space:pre-wrap;line-height:1.7">${esc(renderVars(root.querySelector('#pol-text').value))}</div>`
   });
-  root.querySelector('#pol-save').onclick = async () => {
+  root.querySelector('#pol-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
     const content = root.querySelector('#pol-text').value;
     const next = { ...pol, [activePolicy]: { content, updatedAt: new Date().toISOString() }, updatedAt: serverTimestamp() };
     await setDoc(doc(db, COLLECTIONS.settings, 'policies'), next, { merge: true });
     state.cache.policies = next;
+    polDraft.clear();
     await app.log('POLICY_UPDATED', 'settings', `policies.${activePolicy}`, `Updated ${activePolicy} policy`);
     app.toast('Policy saved & live on storefront.', 'success');
-  };
+  }, 'Saving…');
 }
 
 // ============================================================================
@@ -903,9 +1076,10 @@ export async function renderReports(root, { app }) {
     exportData = { name: 'xcmen-customer-report', headers: ['id', 'name', 'email', 'phone'], rows: state.cache.users };
   } else if (repTab === 'payments') {
     const cod = sum(valid.filter(o => o.paymentMethod === 'COD'), o => o.total);
+    const codCollected = sum(valid.filter(o => o.paymentMethod === 'COD' && o.paymentVerified), o => o.total);
     const upi = sum(valid.filter(o => o.paymentMethod === 'UPI'), o => o.total);
     const ver = sum(valid.filter(o => o.paymentMethod === 'UPI' && o.paymentVerified), o => o.total);
-    body.innerHTML = `<div class="kpi-grid"><div class="kpi-card"><span class="kpi-label">COD Total</span><span class="kpi-value">${esc(fmtMoney(cod))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Total</span><span class="kpi-value">${esc(fmtMoney(upi))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Verified</span><span class="kpi-value">${esc(fmtMoney(ver))}</span></div><div class="kpi-card"><span class="kpi-label">Refunds</span><span class="kpi-value">${esc(fmtMoney(sum(orders, o => o.refundedAmount)))}</span></div></div>`;
+    body.innerHTML = `<div class="kpi-grid"><div class="kpi-card"><span class="kpi-label">COD Total</span><span class="kpi-value">${esc(fmtMoney(cod))}</span></div><div class="kpi-card"><span class="kpi-label">COD Collected (Paid)</span><span class="kpi-value">${esc(fmtMoney(codCollected))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Total</span><span class="kpi-value">${esc(fmtMoney(upi))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Verified</span><span class="kpi-value">${esc(fmtMoney(ver))}</span></div><div class="kpi-card"><span class="kpi-label">Refunds</span><span class="kpi-value">${esc(fmtMoney(sum(orders, o => o.refundedAmount)))}</span></div></div>`;
     exportData = { name: 'xcmen-payment-report', headers: ['orderId', 'paymentMethod', 'paymentStatus', 'paymentVerified', 'total', 'refundedAmount'], rows: orders.map(o => ({ orderId: o.orderNumber || o.id, paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus, paymentVerified: !!o.paymentVerified, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
   } else {
     const cpMap = {};
@@ -922,7 +1096,7 @@ export async function renderReports(root, { app }) {
 }
 
 // ============================================================================
-// 11. ADMIN USERS & ROLES (Owner-Only)
+// 11. ADMIN USERS & ROLES (Owner-Only, Kebab + Draft + Loader)
 // ============================================================================
 export async function renderAdminUsers(root, { app }) {
   const { state } = app;
@@ -934,7 +1108,7 @@ export async function renderAdminUsers(root, { app }) {
     </div>
     <div class="alert alert-neutral text-xs">Users cannot self-register as admins. First create their Firebase Auth user in Firebase Console, then authorize their UID here. For defense-in-depth, also sync role claims via Firebase Admin SDK (see <code>README.md</code>).</div>
     <div class="panel"><div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Admin</th><th>UID</th><th>Role</th><th>Permissions</th><th>Status</th><th class="text-right">Action</th></tr></thead>
+      <thead><tr><th>Admin</th><th>UID</th><th>Role</th><th>Permissions</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${admins.map(a => `<tr>
           <td><strong>${esc(a.displayName || 'Admin')}</strong><div class="text-xs text-muted">${esc(a.email || '')}</div></td>
@@ -942,17 +1116,21 @@ export async function renderAdminUsers(root, { app }) {
           <td><span class="badge badge-dark">${esc(a.role)}</span></td>
           <td class="text-xs text-muted">${(a.permissions || []).includes('*') ? 'Full Access (*)' : `${(a.permissions || []).length} permission(s)`}</td>
           <td><span class="badge ${a.active ? 'badge-success' : 'badge-danger'}">${a.active ? 'Active' : 'Inactive'}</span></td>
-          <td class="text-right"><button class="btn btn-sm btn-secondary" data-admedit="${esc(a.id)}">Edit</button></td>
+          <td class="text-right">${app.renderKebabTrigger(`adm:${a.id}`)}</td>
         </tr>`).join('')}
       </tbody>
     </table></div></div>`;
 
   const openAdmModal = (a = null) => {
     const selectedPerms = new Set(a?.permissions || ROLE_PRESETS[a?.role || 'orders'] || []);
+    const draftKey = a ? `admin:${a.id}` : 'admin:new';
+    let draftCtl = null;
     app.openModal({
       title: a ? `Edit Admin — ${a.email}` : 'Authorize Admin Account',
       size: 'lg',
       body: `
+        <div id="am-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="form-grid">
           <div class="field"><label>Firebase Auth UID *</label><input id="am-uid" class="mono" value="${esc(a?.id || '')}" ${a ? 'disabled' : ''} placeholder="Paste UID from Firebase Auth" /></div>
           <div class="field"><label>Email *</label><input id="am-email" type="email" value="${esc(a?.email || '')}" /></div>
@@ -964,14 +1142,19 @@ export async function renderAdminUsers(root, { app }) {
           ${ALL_PERMISSIONS.map(p => `<label class="checkbox-label text-xs"><input type="checkbox" data-aperm="${p.key}" ${selectedPerms.has('*') || selectedPerms.has(p.key) ? 'checked' : ''} /><span>${esc(p.label)}</span></label>`).join('')}
         </div>
         <label class="switch"><input type="checkbox" id="am-act" ${a?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active Administrator</span></label>`,
-      footer: `<button class="btn btn-secondary" id="am-no">Cancel</button><button class="btn btn-primary" id="am-yes">Save Admin Role</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="am-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="am-no">Cancel</button><button class="btn btn-primary" id="am-yes">Save Admin Role</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#am-draft-slot'), saveBtn: mf.querySelector('#am-draft'),
+          getData: () => ({ uid: mb.querySelector('#am-uid').value, email: mb.querySelector('#am-email').value, name: mb.querySelector('#am-name').value, role: mb.querySelector('#am-role').value, active: mb.querySelector('#am-act').checked, perms: [...mb.querySelectorAll('[data-aperm]:checked')].map(el => el.dataset.aperm) }),
+          applyData: (d) => { if (!a) mb.querySelector('#am-uid').value = d.uid || ''; mb.querySelector('#am-email').value = d.email || ''; mb.querySelector('#am-name').value = d.name || ''; if (d.role) mb.querySelector('#am-role').value = d.role; mb.querySelector('#am-act').checked = d.active !== false; if (Array.isArray(d.perms)) mb.querySelectorAll('[data-aperm]').forEach(cb => { cb.checked = d.perms.includes(cb.dataset.aperm); }); }
+        });
         mb.querySelector('#am-role').onchange = (e) => {
           const preset = ROLE_PRESETS[e.target.value] || [];
           mb.querySelectorAll('[data-aperm]').forEach(cb => { cb.checked = preset.includes('*') || preset.includes(cb.dataset.aperm); });
         };
         mf.querySelector('#am-no').onclick = app.closeModal;
-        mf.querySelector('#am-yes').onclick = async () => {
+        mf.querySelector('#am-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const uid = mb.querySelector('#am-uid').value.trim();
           const role = mb.querySelector('#am-role').value;
           if (!uid) return app.toast('Firebase Auth UID is required.', 'warning');
@@ -983,19 +1166,24 @@ export async function renderAdminUsers(root, { app }) {
               role, permissions: perms, active: mb.querySelector('#am-act').checked,
               updatedAt: serverTimestamp(), updatedBy: state.admin.uid
             }, { merge: true });
+            draftCtl?.clear();
             await app.log('ADMIN_ROLE_CHANGED', 'admin_user', uid, `${role} (${mb.querySelector('#am-act').checked ? 'active' : 'inactive'})`, a, { role, perms });
-            await app.refresh(['adminUsers']); app.closeModal(); renderAdminUsers(root, { app });
+            await app.refresh(['adminUsers']); app.closeModal(); app.toast('Admin role saved.', 'success'); renderAdminUsers(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
   root.querySelector('#adm-add').onclick = () => openAdmModal(null);
-  root.querySelectorAll('[data-admedit]').forEach(b => b.onclick = () => openAdmModal(admins.find(x => x.id === b.dataset.admedit)));
+  app.bindKebabMenus(root, (key) => {
+    const a = admins.find(x => x.id === key.replace('adm:', ''));
+    return a ? [{ label: 'Edit Role & Permissions', icon: 'shield', onClick: () => openAdmModal(a) }] : [];
+  });
 }
 
 // ============================================================================
-// 12. ACTIVITY LOGS (Immutable Read-Only Audit Trail)
+// 12. ACTIVITY LOGS (Immutable Read-Only Audit Trail, Kebab menu)
 // ============================================================================
 let alSearch = '';
 export async function renderActivityLogs(root, { app }) {
@@ -1007,7 +1195,7 @@ export async function renderActivityLogs(root, { app }) {
     <div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="al-search" type="search" placeholder="Search action, admin, target…" value="${esc(alSearch)}" /></div></div>
       <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>Time</th><th>Admin</th><th>Action</th><th>Target</th><th>Summary</th><th class="text-right">Diff</th></tr></thead>
+        <thead><tr><th>Time</th><th>Admin</th><th>Action</th><th>Target</th><th>Summary</th><th class="text-right" style="width:56px"></th></tr></thead>
         <tbody>
           ${logs.length ? logs.map((l, i) => `<tr>
             <td class="text-xs">${esc(fmtDate(l.createdAtMs || l.timestamp, true))}</td>
@@ -1015,17 +1203,20 @@ export async function renderActivityLogs(root, { app }) {
             <td><span class="badge mono" style="font-size:10.5px">${esc(l.action)}</span></td>
             <td class="text-xs mono">${esc(l.targetType)}/${esc(String(l.targetId || '').slice(0, 14))}</td>
             <td class="text-sm">${esc(l.summary || '')}</td>
-            <td class="text-right">${(l.previousValue || l.newValue) ? `<button class="btn btn-sm btn-ghost" data-diff="${i}">View</button>` : '—'}</td>
+            <td class="text-right">${(l.previousValue || l.newValue) ? app.renderKebabTrigger(`al:${i}`) : '—'}</td>
           </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No audit logs yet</strong></div></td></tr>`}
         </tbody>
       </table></div>
     </div>`;
   root.querySelector('#al-search').oninput = debounce((e) => { alSearch = e.target.value; renderActivityLogs(root, { app }); }, 200);
-  root.querySelectorAll('[data-diff]').forEach(b => b.onclick = () => {
-    const l = logs[Number(b.dataset.diff)];
-    app.openModal({
-      title: `Audit Diff — ${l.action}`, size: 'lg',
-      body: `<div class="diff-box"><div><strong class="text-xs">PREVIOUS</strong><pre>${esc(JSON.stringify(l.previousValue, null, 2) || 'null')}</pre></div><div><strong class="text-xs">NEW</strong><pre>${esc(JSON.stringify(l.newValue, null, 2) || 'null')}</pre></div></div>`
-    });
+  app.bindKebabMenus(root, (key) => {
+    const l = logs[Number(key.replace('al:', ''))];
+    return l ? [{
+      label: 'View Audit Diff', icon: 'eye',
+      onClick: () => app.openModal({
+        title: `Audit Diff — ${l.action}`, size: 'lg',
+        body: `<div class="diff-box"><div><strong class="text-xs">PREVIOUS</strong><pre>${esc(JSON.stringify(l.previousValue, null, 2) || 'null')}</pre></div><div><strong class="text-xs">NEW</strong><pre>${esc(JSON.stringify(l.newValue, null, 2) || 'null')}</pre></div></div>`
+      })
+    }] : [];
   });
 }

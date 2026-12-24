@@ -10,7 +10,8 @@ import {
   toDate, friendlyFirebaseError, logActivity
 } from './firebase.js';
 import {
-  esc, icon, money, fmtDate, renderTemplate, triggerPrintHtml, renderCode128Svg
+  esc, icon, money, fmtNum, fmtDate, renderTemplate, triggerPrintHtml, renderCode128Svg,
+  draftStore, setBtnLoading, withBtnLoading, debounce, safeUrl
 } from './utils.js';
 import { renderDashboard, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
 import { renderProducts, renderSkus, renderColourways, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
@@ -453,6 +454,7 @@ function closeMobileSidebar() {
 }
 
 export async function navigate(routeId, params = {}) {
+  closeKebabMenu();
   const item = FLAT_NAV.find(n => n.id === routeId) || FLAT_NAV[0];
   if (!hasPermission(state.admin, item.perm)) {
     toast('You do not have permission to access this module.', 'error');
@@ -700,6 +702,287 @@ export function buildWhatsAppUrl(phone, templateKey, vars = {}) {
   return `https://wa.me/${full}?text=${encodeURIComponent(msg)}`;
 }
 
+// ---------- Three-Dot Vertical Kebab Action Menu Engine ----------
+let activeKebabPortal = null;
+let activeKebabTrigger = null;
+
+export function closeKebabMenu() {
+  if (activeKebabPortal) { activeKebabPortal.remove(); activeKebabPortal = null; }
+  if (activeKebabTrigger) { activeKebabTrigger.setAttribute('aria-expanded', 'false'); activeKebabTrigger = null; }
+}
+
+export function renderKebabTrigger(key, label = 'Row actions') {
+  return `<button type="button" class="kebab-trigger" data-kebab="${esc(key)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(label)}">${icon('moreVertical', 16)}</button>`;
+}
+
+export function openKebabMenu(triggerBtn, items = []) {
+  const wasSame = activeKebabTrigger === triggerBtn;
+  closeKebabMenu();
+  if (wasSame) return;
+  const visible = items.filter(Boolean);
+  if (!visible.length) return;
+
+  const menu = document.createElement('div');
+  menu.className = 'kebab-menu-portal';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = visible.map((it, idx) => {
+    if (it.separator) return `<div class="kebab-sep" role="separator"></div>`;
+    const cls = `kebab-item ${it.variant || ''}`.trim();
+    if (it.href) {
+      return `<a class="${cls}" role="menuitem" href="${esc(it.href)}" target="_blank" rel="noopener">${it.icon ? icon(it.icon, 14) : ''}<span>${esc(it.label)}</span></a>`;
+    }
+    return `<button type="button" class="${cls}" role="menuitem" data-kitem="${idx}" ${it.disabled ? 'disabled' : ''}>${it.icon ? icon(it.icon, 14) : ''}<span>${esc(it.label)}</span></button>`;
+  }).join('');
+
+  document.body.appendChild(menu);
+  activeKebabPortal = menu;
+  activeKebabTrigger = triggerBtn;
+  triggerBtn.setAttribute('aria-expanded', 'true');
+
+  // Smart viewport positioning (never clipped inside overflow tables)
+  const rect = triggerBtn.getBoundingClientRect();
+  const mw = menu.offsetWidth || 200;
+  const mh = menu.offsetHeight || 160;
+  let left = rect.right - mw;
+  let top = rect.bottom + 4;
+  if (left < 8) left = 8;
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  if (top + mh > window.innerHeight - 8 && rect.top - mh - 4 > 8) {
+    top = rect.top - mh - 4;
+  }
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  menu.querySelectorAll('[data-kitem]').forEach(btn => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const item = visible[Number(btn.dataset.kitem)];
+      closeKebabMenu();
+      if (item && typeof item.onClick === 'function') {
+        await withBtnLoading(triggerBtn, () => item.onClick());
+      }
+    };
+  });
+  menu.querySelectorAll('a').forEach(a => a.onclick = () => closeKebabMenu());
+}
+
+export function bindKebabMenus(rootEl, getItemsForKey) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('[data-kebab]').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      openKebabMenu(btn, getItemsForKey(btn.dataset.kebab) || []);
+    };
+  });
+}
+
+// ---------- Form Draft Engine (Auto-save + Manual Save + Restore Banner) ----------
+export function attachFormDraft(container, { key, getData, applyData, bannerHost = null, saveBtn = null }) {
+  if (!container || !key) return { clear: () => {}, saveNow: () => {}, destroy: () => {} };
+  let active = true;
+  let statusPill = null;
+
+  const showSavedState = (ts) => {
+    if (!statusPill) {
+      statusPill = container.querySelector('[data-draft-status]') ||
+        document.getElementById('modal-subtitle');
+    }
+    const timeStr = new Date(ts).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    const badge = container.querySelector('[data-draft-indicator]');
+    if (badge) {
+      badge.textContent = `Draft saved ${timeStr}`;
+      badge.classList.remove('hidden');
+    }
+  };
+
+  const saveNow = (notify = false) => {
+    if (!active) return;
+    const saved = draftStore.save(key, getData());
+    if (saved) {
+      showSavedState(saved.savedAt);
+      if (notify) toast('Draft saved locally.', 'success', 2000);
+    }
+  };
+
+  const autoSave = debounce(() => saveNow(false), 600);
+  const onChange = () => autoSave();
+  container.addEventListener('input', onChange);
+  container.addEventListener('change', onChange);
+
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      await withBtnLoading(saveBtn, async () => {
+        saveNow(true);
+      }, 'Saving draft…');
+    };
+  }
+
+  // Show Restore / Discard banner if a saved draft exists
+  const existing = draftStore.load(key);
+  if (existing && typeof applyData === 'function') {
+    const slot = bannerHost || container;
+    const banner = document.createElement('div');
+    banner.className = 'draft-banner';
+    banner.innerHTML = `
+      <span><strong>Saved draft found</strong> (${esc(fmtDate(existing.savedAt, true))}). Restore where you left off?</span>
+      <div class="btn-row" style="gap:6px">
+        <button type="button" class="btn btn-sm btn-primary" data-dr-restore>Restore Draft</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-dr-discard>Discard</button>
+      </div>`;
+    if (bannerHost) bannerHost.innerHTML = '';
+    slot.prepend(banner);
+    banner.querySelector('[data-dr-restore]').onclick = () => {
+      applyData(existing.data);
+      banner.remove();
+      toast('Draft restored.', 'info', 2200);
+    };
+    banner.querySelector('[data-dr-discard]').onclick = () => {
+      draftStore.clear(key);
+      banner.remove();
+      toast('Draft discarded.', 'info', 1800);
+    };
+  }
+
+  return {
+    saveNow: () => saveNow(false),
+    clear: () => { draftStore.clear(key); const b = container.querySelector('[data-draft-indicator]'); if (b) b.classList.add('hidden'); },
+    destroy: () => {
+      active = false;
+      container.removeEventListener('input', onChange);
+      container.removeEventListener('change', onChange);
+    }
+  };
+}
+
+// ---------- Searchable Product Picker (replaces native <select> dropdowns) ----------
+export function mountProductPicker(host, {
+  products = [],
+  selectedId = '',
+  onSelect = () => {},
+  placeholder = 'Search & select product…',
+  allowClear = false,
+  clearLabel = '— None —'
+} = {}) {
+  if (!host) return null;
+  let currentId = selectedId || '';
+  let isOpen = false;
+  let searchTerm = '';
+
+  const renderTrigger = () => {
+    const sel = products.find(p => p.id === currentId);
+    const img = sel ? safeUrl((sel.images || [])[0] || '') : '';
+    host.className = 'prod-picker dropdown';
+    host.innerHTML = `
+      <button type="button" class="prod-picker-trigger" aria-haspopup="listbox" aria-expanded="${isOpen}">
+        <span class="prod-picker-selected">
+          ${sel
+            ? `${img ? `<img class="prod-picker-thumb" src="${esc(img)}" alt="" />` : `<span class="prod-picker-thumb" style="display:grid;place-items:center;font-size:9px;color:var(--ink-muted)">IMG</span>`}
+               <span style="min-width:0;flex:1">
+                 <div class="prod-picker-opt-title">${esc(sel.title)}</div>
+                 <div class="prod-picker-opt-meta"><span class="mono">${esc(sel.styleCode || '—')}</span><span><span class="swatch" style="background:${esc(sel.colourHex || '#141619')};width:9px;height:9px;margin-right:3px"></span>${esc(sel.colour || 'Std')}</span><span>${esc(fmtMoney(sel.price || 0))}</span></div>
+               </span>`
+            : `<span class="text-muted text-sm">${esc(placeholder)}</span>`}
+        </span>
+        <span style="color:var(--ink-muted);display:inline-flex">${icon('chevronDown', 15)}</span>
+      </button>`;
+    host.querySelector('.prod-picker-trigger').onclick = (e) => {
+      e.stopPropagation();
+      if (isOpen) closePanel();
+      else openPanel();
+    };
+  };
+
+  let panel = null;
+  const closePanel = () => {
+    isOpen = false;
+    if (panel) { panel.remove(); panel = null; }
+    document.removeEventListener('mousedown', onOutside);
+    document.removeEventListener('keydown', onEsc);
+    const trig = host.querySelector('.prod-picker-trigger');
+    if (trig) trig.setAttribute('aria-expanded', 'false');
+  };
+  const onOutside = (e) => { if (panel && !panel.contains(e.target) && !host.contains(e.target)) closePanel(); };
+  const onEsc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePanel(); } };
+
+  const renderList = () => {
+    if (!panel) return;
+    const q = searchTerm.trim().toLowerCase();
+    const matches = products.filter(p => {
+      if (!q) return true;
+      const hay = [p.title, p.styleCode, p.colour, p.categoryName, p.brandName, ...Object.values(p.sizeSkus || {})].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+    const listBox = panel.querySelector('.prod-picker-list');
+    listBox.innerHTML = `
+      ${allowClear ? `<button type="button" class="prod-picker-option ${!currentId ? 'selected' : ''}" data-pp-id=""><span class="prod-picker-opt-body"><span class="prod-picker-opt-title text-muted">${esc(clearLabel)}</span></span></button>` : ''}
+      ${matches.length ? matches.slice(0, 60).map(p => {
+        const img = safeUrl((p.images || [])[0] || '');
+        const stk = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
+        return `<button type="button" class="prod-picker-option ${p.id === currentId ? 'selected' : ''}" data-pp-id="${esc(p.id)}">
+          ${img ? `<img class="prod-picker-thumb" src="${esc(img)}" alt="" />` : `<span class="prod-picker-thumb" style="display:grid;place-items:center;font-size:9px;color:var(--ink-muted)">IMG</span>`}
+          <span class="prod-picker-opt-body">
+            <div class="prod-picker-opt-title">${esc(p.title)}</div>
+            <div class="prod-picker-opt-meta">
+              <span class="mono fw-600">${esc(p.styleCode || '—')}</span>
+              <span><span class="swatch" style="background:${esc(p.colourHex || '#141619')};width:9px;height:9px;margin-right:3px"></span>${esc(p.colour || 'Std')}</span>
+              <span>${esc(fmtMoney(p.price || 0))}</span>
+              <span class="badge ${stk <= 0 ? 'badge-danger' : 'badge-success'}" style="font-size:10px;padding:1px 6px">${fmtNum(stk)} in stock</span>
+            </div>
+          </span>
+        </button>`;
+      }).join('') : `<div class="empty-state" style="padding:18px"><p class="text-xs">No matching products found.</p></div>`}
+    `;
+    listBox.querySelectorAll('[data-pp-id]').forEach(btn => {
+      btn.onclick = () => {
+        currentId = btn.dataset.ppId;
+        const chosen = products.find(x => x.id === currentId) || null;
+        closePanel();
+        renderTrigger();
+        onSelect(chosen, currentId);
+      };
+    });
+  };
+
+  const openPanel = () => {
+    isOpen = true;
+    searchTerm = '';
+    const trig = host.querySelector('.prod-picker-trigger');
+    trig?.setAttribute('aria-expanded', 'true');
+    const rect = host.getBoundingClientRect();
+    panel = document.createElement('div');
+    panel.className = 'prod-picker-panel';
+    panel.style.position = 'fixed';
+    panel.style.width = `${Math.max(280, Math.min(480, Math.max(rect.width, 340)))}px`;
+    panel.style.zIndex = '660';
+    panel.innerHTML = `
+      <div class="prod-picker-search">${icon('search', 14)}<input type="search" placeholder="Search title, style code, colour, SKU…" autocomplete="off" /></div>
+      <div class="prod-picker-list" role="listbox"></div>`;
+    document.body.appendChild(panel);
+
+    const panelW = panel.offsetWidth;
+    let left = rect.left;
+    let top = rect.bottom + 4;
+    if (left + panelW > window.innerWidth - 10) left = Math.max(10, window.innerWidth - panelW - 10);
+    if (top + 310 > window.innerHeight - 10 && rect.top - 310 > 10) top = rect.top - 310;
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+
+    const inp = panel.querySelector('input');
+    inp.oninput = () => { searchTerm = inp.value; renderList(); };
+    renderList();
+    setTimeout(() => inp.focus(), 10);
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+  };
+
+  renderTrigger();
+  return {
+    getValue: () => currentId,
+    setValue: (id) => { currentId = id || ''; renderTrigger(); },
+    destroy: closePanel
+  };
+}
+
 // Shared context passed to every view renderer
 export const appCtx = {
   state,
@@ -718,6 +1001,14 @@ export const appCtx = {
   closeDrawer,
   printDocument,
   buildWhatsAppUrl,
+  setBtnLoading,
+  withBtnLoading,
+  renderKebabTrigger,
+  bindKebabMenus,
+  openKebabMenu,
+  closeKebabMenu,
+  attachFormDraft,
+  mountProductPicker,
   log: (action, targetType, targetId, summary, prev = null, next = null) =>
     logActivity(state.admin, action, targetType, targetId, summary, prev, next)
 };
@@ -813,16 +1104,20 @@ function bindGlobalEvents() {
   document.getElementById('sidebar-backdrop').onclick = closeMobileSidebar;
 
   // Sign out
-  const doSignOut = async () => {
-    await fbSignOut(auth);
-    cleanupListeners();
-    toast('Signed out successfully.', 'info');
+  const doSignOut = async (e) => {
+    await withBtnLoading(e?.currentTarget, async () => {
+      await fbSignOut(auth);
+      cleanupListeners();
+      toast('Signed out successfully.', 'info');
+    });
   };
   document.getElementById('signout-btn').onclick = doSignOut;
   document.getElementById('unauth-signout-btn').onclick = doSignOut;
 
   // Unauthorized helpers
-  document.getElementById('unauth-retry-btn').onclick = () => auth.currentUser && verifyAdminAndBoot(auth.currentUser);
+  document.getElementById('unauth-retry-btn').onclick = (e) => {
+    if (auth.currentUser) withBtnLoading(e.currentTarget, () => verifyAdminAndBoot(auth.currentUser), 'Checking…');
+  };
   document.getElementById('unauth-copy-uid-btn').onclick = async () => {
     const uid = document.getElementById('unauth-uid').textContent;
     try { await navigator.clipboard.writeText(uid); toast('UID copied to clipboard.', 'success'); }
@@ -830,17 +1125,25 @@ function bindGlobalEvents() {
   };
 
   // Topbar refresh
-  document.getElementById('topbar-refresh-btn').onclick = async () => {
+  document.getElementById('topbar-refresh-btn').onclick = (e) => withBtnLoading(e.currentTarget, async () => {
     await refreshCollections();
     await navigate(state.route);
     toast('Data refreshed from Firestore.', 'success', 2000);
-  };
+  });
+
+  // Dismiss kebab menus on outside click or scroll
+  document.addEventListener('click', (e) => {
+    if (activeKebabPortal && !activeKebabPortal.contains(e.target) && !e.target.closest?.('[data-kebab]')) {
+      closeKebabMenu();
+    }
+  });
+  window.addEventListener('scroll', closeKebabMenu, true);
 
   // Modals / Drawers / Command palette
-  document.getElementById('modal-close-btn').onclick = closeModal;
-  document.getElementById('modal-overlay').onclick = (e) => { if (e.target.id === 'modal-overlay') closeModal(); };
-  document.getElementById('drawer-close-btn').onclick = closeDrawer;
-  document.getElementById('drawer-overlay').onclick = (e) => { if (e.target.id === 'drawer-overlay') closeDrawer(); };
+  document.getElementById('modal-close-btn').onclick = () => { closeKebabMenu(); closeModal(); };
+  document.getElementById('modal-overlay').onclick = (e) => { if (e.target.id === 'modal-overlay') { closeKebabMenu(); closeModal(); } };
+  document.getElementById('drawer-close-btn').onclick = () => { closeKebabMenu(); closeDrawer(); };
+  document.getElementById('drawer-overlay').onclick = (e) => { if (e.target.id === 'drawer-overlay') { closeKebabMenu(); closeDrawer(); } };
   document.getElementById('quick-search-btn').onclick = openCommandPalette;
   document.getElementById('command-close-btn').onclick = closeCommandPalette;
   document.getElementById('command-modal').onclick = (e) => { if (e.target.id === 'command-modal') closeCommandPalette(); };
@@ -853,7 +1156,8 @@ function bindGlobalEvents() {
       openCommandPalette();
     }
     if (e.key === 'Escape') {
-      if (!document.getElementById('command-modal').classList.contains('hidden')) closeCommandPalette();
+      if (activeKebabPortal) closeKebabMenu();
+      else if (!document.getElementById('command-modal').classList.contains('hidden')) closeCommandPalette();
       else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
       else if (!document.getElementById('drawer-overlay').classList.contains('hidden')) closeDrawer();
     }
@@ -890,18 +1194,15 @@ function bindGlobalEvents() {
       alert.classList.remove('hidden');
       return;
     }
-    btn.disabled = true;
-    btn.textContent = 'Signing in…';
-    try {
-      await setPersistence(auth, browserLocalPersistence);
-      await signInWithEmailAndPassword(auth, email, pw);
-    } catch (err) {
-      alert.textContent = friendlyFirebaseError(err);
-      alert.classList.remove('hidden');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Sign in to Console';
-    }
+    await withBtnLoading(btn, async () => {
+      try {
+        await setPersistence(auth, browserLocalPersistence);
+        await signInWithEmailAndPassword(auth, email, pw);
+      } catch (err) {
+        alert.textContent = friendlyFirebaseError(err);
+        alert.classList.remove('hidden');
+      }
+    }, 'Signing in…');
   };
 
   document.getElementById('reset-form').onsubmit = async (e) => {
@@ -913,19 +1214,19 @@ function bindGlobalEvents() {
     if (!email) {
       alert.className = 'alert alert-danger';
       alert.textContent = 'Enter your email address.';
+      alert.classList.remove('hidden');
       return;
     }
-    btn.disabled = true;
-    try {
-      await sendPasswordResetEmail(auth, email);
-      alert.className = 'alert alert-success';
-      alert.textContent = 'Password reset link sent. Check your inbox (and spam folder).';
-    } catch (err) {
-      alert.className = 'alert alert-danger';
-      alert.textContent = friendlyFirebaseError(err);
-    } finally {
-      btn.disabled = false;
-    }
+    await withBtnLoading(btn, async () => {
+      try {
+        await sendPasswordResetEmail(auth, email);
+        alert.className = 'alert alert-success';
+        alert.textContent = 'Password reset link sent. Check your inbox (and spam folder).';
+      } catch (err) {
+        alert.className = 'alert alert-danger';
+        alert.textContent = friendlyFirebaseError(err);
+      }
+    }, 'Sending link…');
   };
 
   // Offline/online status awareness
@@ -941,11 +1242,3 @@ getDoc(doc(db, COLLECTIONS.settings, 'store')).then(snap => {
 }).catch(() => {});
 
 onAuthStateChanged(auth, verifyAdminAndBoot);
-
-// Safety fallback: never leave the boot splash spinning indefinitely
-setTimeout(() => {
-  const boot = document.getElementById('boot-screen');
-  if (boot && !boot.classList.contains('hidden')) {
-    showScreen('auth-screen');
-  }
-}, 6000);

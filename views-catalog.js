@@ -1,5 +1,9 @@
 // ============================================================================
 // XC MEN Admin Console — Catalog, SKU/Barcode, Colourways, Inventory & Bulk IO
+// Includes: Product Details Sidebar, Drafts on all forms, Three-dot kebab menus,
+// Menswear Color Picker, {STYLECODE}{COLOR}{SIZE} SKUs, XS→3XL sorting,
+// Style-code cards for SKUs/Inventory/Colourways, Searchable Product Pickers,
+// Search bars on Brands/Suppliers/POs, and button loading states.
 // ============================================================================
 
 import {
@@ -8,16 +12,21 @@ import {
 } from './firebase.js';
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, slugify, generateSku, isValidImageUrl,
-  safeUrl, badgeClassForStatus, SIZE_SYSTEMS, renderCode128Svg, triggerPrintHtml,
-  parseCsv, downloadCsv, debounce
+  safeUrl, badgeClassForStatus, SIZE_SYSTEMS, sortSizes, sortSizeEntries, sizeRank,
+  MENSWEAR_COLORS, renderCode128Svg, triggerPrintHtml, parseCsv, downloadCsv,
+  debounce, whatsappLink
 } from './utils.js';
 
-// ---------- Helper: Flatten all size-level SKU rows ----------
+// ---------- Helpers ----------
+function totalStockOf(p) {
+  return Number(p?.totalStock ?? Object.values(p?.sizeStock || {}).reduce((s, n) => s + Math.max(0, Number(n || 0)), 0));
+}
+
 function buildSkuRows(products, getCostPrice) {
   const rows = [];
   products.forEach(p => {
-    const sizes = Object.keys(p.sizeStock || {});
-    if (!sizes.length) sizes.push('FS');
+    const rawSizes = Object.keys(p.sizeStock || {});
+    const sizes = sortSizes(rawSizes.length ? rawSizes : ['FS']);
     sizes.forEach(sz => {
       const qty = Number(p.sizeStock?.[sz] ?? 0);
       const reorder = Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5);
@@ -25,7 +34,7 @@ function buildSkuRows(products, getCostPrice) {
       const barcode = p.sizeBarcodes?.[sz] || sku;
       const cost = getCostPrice(p.id);
       rows.push({
-        productId: p.id, productTitle: p.title || '', styleCode: (p.styleCode || '').toUpperCase(),
+        productId: p.id, productTitle: p.title || '', styleCode: (p.styleCode || 'UNASSIGNED').toUpperCase(),
         colour: p.colour || 'Standard', colourHex: p.colourHex || '#141619',
         category: p.categoryName || p.category || '', brand: p.brandName || p.brand || '',
         size: sz, sku, barcode, qty, reorder, cost, stockValue: qty * cost,
@@ -39,6 +48,14 @@ function buildSkuRows(products, getCostPrice) {
   return rows;
 }
 
+function sortSkuRowsByColorAndSize(list) {
+  return [...list].sort((a, b) => {
+    const c = String(a.colour || '').localeCompare(String(b.colour || ''));
+    if (c !== 0) return c;
+    return sizeRank(a.size) - sizeRank(b.size) || String(a.size).localeCompare(String(b.size));
+  });
+}
+
 function findDuplicateSkus(products) {
   const map = new Map();
   products.forEach(p => {
@@ -50,6 +67,152 @@ function findDuplicateSkus(products) {
     });
   });
   return [...map.entries()].filter(([, list]) => list.length > 1);
+}
+
+function renderBarcodeLabel(item, app) {
+  return `
+    <div class="barcode-label">
+      <div class="bl-brand">${esc(app.storeName())}</div>
+      <div class="bl-title">${esc(item.productTitle)}</div>
+      ${renderCode128Svg(item.barcode, 38)}
+      <div class="bl-meta"><span>${esc(item.colour)} · ${esc(item.size)}</span><strong>${esc(app.fmtMoney(item.price))}</strong></div>
+    </div>`;
+}
+
+// ============================================================================
+// PRODUCT DETAILS SIDEBAR (Slide-Over Drawer)
+// ============================================================================
+export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
+  const { state, fmtMoney, getCostPrice } = app;
+  const p = state.cache.products.find(x => x.id === productId);
+  if (!p) return app.toast('Product not found.', 'error');
+
+  const imgs = (p.images || []).map(safeUrl).filter(Boolean);
+  const price = Number(p.price || 0);
+  const cost = getCostPrice(p.id);
+  const unitProfit = price - cost;
+  const marginPct = price > 0 && cost > 0 ? ((unitProfit / price) * 100).toFixed(1) : null;
+  const stock = totalStockOf(p);
+  const sortedSizes = sortSizes(Object.keys(p.sizeStock || {}));
+  const siblings = state.cache.products
+    .filter(x => (x.styleCode || '').toUpperCase() === (p.styleCode || '').toUpperCase())
+    .sort((a, b) => String(a.colour || '').localeCompare(String(b.colour || '')));
+  const skuItems = buildSkuRows([p], getCostPrice);
+
+  app.openDrawer({
+    title: p.title || 'Product Details',
+    subtitle: `${(p.styleCode || 'UNASSIGNED').toUpperCase()} · ${p.colour || 'Standard'} · ${p.categoryName || p.category || 'Uncategorized'}`,
+    size: 'lg',
+    body: `
+      <div class="grid-2 mb-4" style="align-items:start">
+        <div>
+          ${imgs.length
+            ? `<img id="pd-main-img" class="pd-gallery-main" src="${esc(imgs[0])}" alt="${esc(p.title)}" />
+               ${imgs.length > 1 ? `<div class="pd-thumbs">${imgs.map((u, i) => `<img class="pd-thumb ${i === 0 ? 'active' : ''}" data-pd-thumb="${i}" src="${esc(u)}" alt="Image ${i + 1}" />`).join('')}</div>` : ''}`
+            : `<div class="pd-gallery-main" style="display:grid;place-items:center;color:var(--ink-muted);font-weight:600">No Product Image</div>`}
+        </div>
+        <div style="display:grid;gap:12px">
+          <div class="btn-row">
+            <span class="style-code-pill">${esc((p.styleCode || 'UNASSIGNED').toUpperCase())}</span>
+            <span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'}">${p.active !== false ? 'Active' : 'Inactive'}</span>
+            ${p.featured ? `<span class="badge badge-accent">Featured</span>` : ''}
+          </div>
+          <div class="kv-grid">
+            <div><span>Selling Price</span><strong style="font-size:17px">${esc(fmtMoney(price))}</strong></div>
+            <div><span>Cost Price (Pvt)</span><strong>${cost ? esc(fmtMoney(cost)) : 'Not set'}</strong></div>
+            <div><span>Est. Gross Margin</span><strong>${marginPct !== null ? `${marginPct}% (${esc(fmtMoney(unitProfit))}/unit)` : '—'}</strong></div>
+            <div><span>Total Stock</span><strong class="${stock <= 0 ? 'text-danger' : 'text-success'}">${fmtNum(stock)} unit(s)</strong></div>
+            <div><span>Brand</span>${esc(p.brandName || p.brand || '—')}</div>
+            <div><span>Colour</span><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span><strong>${esc(p.colour || 'Standard')}</strong> <span class="mono text-xs text-muted">${esc(p.colourHex || '')}</span></div>
+            <div><span>Fabric</span>${esc(p.fabric || '—')}</div>
+            <div><span>Fit</span>${esc(p.fit || '—')}</div>
+          </div>
+          ${p.description ? `<div class="text-sm text-secondary" style="line-height:1.6">${esc(p.description)}</div>` : ''}
+          ${(p.tags || []).length ? `<div class="btn-row">${p.tags.map(t => `<span class="badge">#${esc(t)}</span>`).join('')}</div>` : ''}
+        </div>
+      </div>
+
+      ${siblings.length > 1 ? `
+        <div class="panel mb-4">
+          <div class="panel-header"><h3>Linked Colourways (${siblings.length})</h3><span class="text-xs text-muted">Same style code</span></div>
+          <div class="panel-body">
+            <div class="pd-sibling-list">
+              ${siblings.map(s => `
+                <button type="button" class="pd-sibling-chip ${s.id === p.id ? 'current' : ''}" data-pd-sib="${esc(s.id)}">
+                  <span class="swatch" style="background:${esc(s.colourHex || '#141619')};margin-right:0"></span>
+                  <span>${esc(s.colour || 'Standard')}</span>
+                  <span class="text-xs" style="opacity:0.7">(${totalStockOf(s)})</span>
+                </button>`).join('')}
+            </div>
+          </div>
+        </div>` : ''}
+
+      <div class="panel mb-4">
+        <div class="panel-header"><h3>Sizes, SKUs &amp; Barcodes (XS → 3XL)</h3><button type="button" class="btn btn-sm btn-secondary" id="pd-print-labels">${icon('printer', 13)} Print Labels</button></div>
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th>Size</th><th>SKU</th><th>Barcode</th><th class="num">Stock</th><th class="num">Reorder</th></tr></thead>
+            <tbody>
+              ${sortedSizes.length ? sortedSizes.map(sz => {
+                const q = Number(p.sizeStock?.[sz] ?? 0);
+                const ro = Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5);
+                const sku = p.sizeSkus?.[sz] || generateSku(p.styleCode, p.colour, sz);
+                const bc = p.sizeBarcodes?.[sz] || sku;
+                return `<tr>
+                  <td><span class="size-pill ${q <= 0 ? 'out' : (q <= ro ? 'low' : 'ok')}">${esc(sz)}</span></td>
+                  <td class="mono fw-600 text-xs">${esc(sku)}</td>
+                  <td style="width:140px">${renderCode128Svg(bc, 22)}</td>
+                  <td class="num fw-600 ${q <= 0 ? 'text-danger' : ''}">${q}</td>
+                  <td class="num text-muted">${ro}</td>
+                </tr>`;
+              }).join('') : `<tr><td colspan="5" class="text-muted text-center" style="padding:14px">No sizes configured.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="kv-grid text-xs">
+        <div><span>URL Slug</span><span class="mono">${esc(p.slug || '—')}</span></div>
+        <div><span>Size System</span>${esc(p.sizeSystem || 'Alpha')}</div>
+        <div><span>SEO Title</span>${esc(p.seoTitle || '—')}</div>
+        <div><span>SEO Description</span>${esc(p.seoDescription || '—')}</div>
+        <div><span>Created</span>${esc(fmtDate(p.createdAt || p.createdAtMs, true))}</div>
+        <div><span>Updated</span>${esc(fmtDate(p.updatedAt || p.updatedAtMs, true))}</div>
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn-secondary" id="pd-dup">${icon('copy', 14)} Duplicate / Colourway</button>
+      <button type="button" class="btn btn-primary" id="pd-edit">${icon('edit', 14)} Edit Product</button>
+    `,
+    onMount: (body, footer) => {
+      body.querySelectorAll('[data-pd-thumb]').forEach(th => {
+        th.onclick = () => {
+          body.querySelectorAll('[data-pd-thumb]').forEach(x => x.classList.remove('active'));
+          th.classList.add('active');
+          body.querySelector('#pd-main-img').src = imgs[Number(th.dataset.pdThumb)];
+        };
+      });
+      body.querySelectorAll('[data-pd-sib]').forEach(btn => {
+        btn.onclick = () => openProductDetailsDrawer(btn.dataset.pdSib, app, onChanged);
+      });
+      body.querySelector('#pd-print-labels')?.addEventListener('click', () => {
+        triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${skuItems.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
+      });
+      footer.querySelector('#pd-edit').onclick = () => {
+        app.closeDrawer();
+        openProductModal(p, app, onChanged);
+      };
+      footer.querySelector('#pd-dup').onclick = () => {
+        app.closeDrawer();
+        openProductModal({
+          ...p, id: null, colour: '', colourHex: '#141619', images: [], slug: '',
+          title: (p.title || '').replace(/\s*[–-]\s*[^–-]+$/, ''),
+          sizeStock: Object.fromEntries(sortSizes(Object.keys(p.sizeStock || { S: 0, M: 0, L: 0, XL: 0 })).map(k => [k, 0])),
+          sizeSkus: {}, sizeBarcodes: {}
+        }, app, onChanged, { isColourway: true, presetCost: cost || '' });
+      };
+    }
+  });
 }
 
 // ============================================================================
@@ -73,7 +236,7 @@ export async function renderProducts(root, { app, params = {} }) {
     if (prodUi.status === 'active' && p.active === false) return false;
     if (prodUi.status === 'inactive' && p.active !== false) return false;
     if (prodUi.status === 'featured' && !p.featured) return false;
-    const total = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
+    const total = totalStockOf(p);
     if (prodUi.stock === 'in' && total <= 0) return false;
     if (prodUi.stock === 'out' && total > 0) return false;
     if (prodUi.stock === 'low' && (total <= 0 || total > 10)) return false;
@@ -83,7 +246,7 @@ export async function renderProducts(root, { app, params = {} }) {
   filtered.sort((a, b) => {
     if (prodUi.sort === 'price_asc') return Number(a.price || 0) - Number(b.price || 0);
     if (prodUi.sort === 'price_desc') return Number(b.price || 0) - Number(a.price || 0);
-    if (prodUi.sort === 'stock_asc') return Number(a.totalStock || 0) - Number(b.totalStock || 0);
+    if (prodUi.sort === 'stock_asc') return totalStockOf(a) - totalStockOf(b);
     if (prodUi.sort === 'title') return String(a.title || '').localeCompare(String(b.title || ''));
     return (toDate(b.updatedAt || b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.updatedAt || a.createdAt || a.createdAtMs)?.getTime() || 0);
   });
@@ -94,7 +257,7 @@ export async function renderProducts(root, { app, params = {} }) {
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Products</h2><p>${filtered.length} product colourway document(s) · Cost price is isolated in private storage.</p></div>
+      <div class="view-header-meta"><h2>Products</h2><p>${filtered.length} product colourway document(s) · Click a product to open details sidebar.</p></div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="prod-export-btn">${icon('download', 15)} Export CSV</button>
         <button class="btn btn-primary" id="prod-add-btn">${icon('plus', 15)} Add Product</button>
@@ -142,21 +305,21 @@ export async function renderProducts(root, { app, params = {} }) {
           <thead>
             <tr>
               <th class="check"><input type="checkbox" id="p-sel-all" ${rows.length && rows.every(r => prodUi.selected.has(r.id)) ? 'checked' : ''} /></th>
-              <th>Product</th><th>Style / Colour</th><th>Category</th><th class="num">Price</th><th class="num">Cost (Pvt)</th><th class="num">Stock</th><th>Status</th><th class="text-right">Actions</th>
+              <th>Product</th><th>Style / Colour</th><th>Category</th><th class="num">Price</th><th class="num">Cost (Pvt)</th><th class="num">Stock</th><th>Status</th><th class="text-right" style="width:56px"></th>
             </tr>
           </thead>
           <tbody>
             ${rows.length ? rows.map(p => {
               const img = safeUrl((p.images || [])[0] || '');
-              const stock = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
+              const stock = totalStockOf(p);
               const cost = getCostPrice(p.id);
               return `<tr>
                 <td class="check"><input type="checkbox" data-psel="${esc(p.id)}" ${prodUi.selected.has(p.id) ? 'checked' : ''} /></td>
                 <td>
                   <div class="cell-product">
-                    ${img ? `<img class="thumb" src="${esc(img)}" alt="${esc(p.title)}" />` : `<div class="thumb-placeholder">IMG</div>`}
+                    ${img ? `<img class="thumb" src="${esc(img)}" alt="${esc(p.title)}" style="cursor:pointer" data-pview="${esc(p.id)}" />` : `<div class="thumb-placeholder" style="cursor:pointer" data-pview="${esc(p.id)}">IMG</div>`}
                     <div style="min-width:0">
-                      <div class="fw-600 truncate" style="max-width:220px">${esc(p.title)}</div>
+                      <div class="fw-600 truncate clickable-title" style="max-width:220px" data-pview="${esc(p.id)}">${esc(p.title)}</div>
                       <div class="text-xs text-muted">${esc(p.brandName || '—')}${p.featured ? ' · <span class="text-accent">Featured</span>' : ''}</div>
                     </div>
                   </div>
@@ -170,14 +333,7 @@ export async function renderProducts(root, { app, params = {} }) {
                 <td class="num text-muted text-sm">${cost ? esc(fmtMoney(cost)) : '—'}</td>
                 <td class="num"><span class="badge ${stock <= 0 ? 'badge-danger' : (stock <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(stock)}</span></td>
                 <td><span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'}">${p.active !== false ? 'Active' : 'Inactive'}</span></td>
-                <td class="text-right">
-                  <div class="btn-row" style="justify-content:flex-end;gap:4px">
-                    <button class="icon-btn sm" data-pedit="${esc(p.id)}" title="Edit">${icon('edit', 14)}</button>
-                    <button class="icon-btn sm" data-pdup="${esc(p.id)}" title="Duplicate / New Colourway">${icon('copy', 14)}</button>
-                    <button class="icon-btn sm" data-ptog="${esc(p.id)}" title="${p.active !== false ? 'Deactivate' : 'Activate'}">${icon('check', 14)}</button>
-                    <button class="icon-btn sm text-danger" data-pdel="${esc(p.id)}" title="Delete">${icon('trash', 14)}</button>
-                  </div>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`prod:${p.id}`)}</td>
               </tr>`;
             }).join('') : `<tr><td colspan="9"><div class="empty-state"><strong>No products yet</strong><p>Add your first XC MEN product or import a catalog CSV.</p></div></td></tr>`}
           </tbody>
@@ -208,6 +364,9 @@ export async function renderProducts(root, { app, params = {} }) {
     cb.checked ? prodUi.selected.add(cb.dataset.psel) : prodUi.selected.delete(cb.dataset.psel);
     renderProducts(root, { app });
   });
+  root.querySelectorAll('[data-pview]').forEach(el => {
+    el.onclick = () => openProductDetailsDrawer(el.dataset.pview, app, () => renderProducts(root, { app }));
+  });
   root.querySelector('#bulk-clear')?.addEventListener('click', () => { prodUi.selected.clear(); renderProducts(root, { app }); });
 
   root.querySelectorAll('[data-bulk]').forEach(btn => {
@@ -218,63 +377,70 @@ export async function renderProducts(root, { app, params = {} }) {
         const ok = await app.confirmDialog({ title: 'Delete Selected Products?', message: `Permanently delete <strong>${ids.length}</strong> product document(s)? This cannot be undone.`, confirmText: 'Delete All', danger: true });
         if (!ok) return;
       }
-      try {
-        for (const id of ids) {
-          if (act === 'activate') await updateDoc(doc(db, COLLECTIONS.products, id), { active: true, updatedAt: serverTimestamp() });
-          if (act === 'deactivate') await updateDoc(doc(db, COLLECTIONS.products, id), { active: false, updatedAt: serverTimestamp() });
-          if (act === 'feature') await updateDoc(doc(db, COLLECTIONS.products, id), { featured: true, updatedAt: serverTimestamp() });
-          if (act === 'delete') {
-            await deleteDoc(doc(db, COLLECTIONS.products, id));
-            await deleteDoc(doc(db, COLLECTIONS.productPrivate, id)).catch(() => {});
+      await app.withBtnLoading(btn, async () => {
+        try {
+          for (const id of ids) {
+            if (act === 'activate') await updateDoc(doc(db, COLLECTIONS.products, id), { active: true, updatedAt: serverTimestamp() });
+            if (act === 'deactivate') await updateDoc(doc(db, COLLECTIONS.products, id), { active: false, updatedAt: serverTimestamp() });
+            if (act === 'feature') await updateDoc(doc(db, COLLECTIONS.products, id), { featured: true, updatedAt: serverTimestamp() });
+            if (act === 'delete') {
+              await deleteDoc(doc(db, COLLECTIONS.products, id));
+              await deleteDoc(doc(db, COLLECTIONS.productPrivate, id)).catch(() => {});
+            }
           }
-        }
-        await app.log(`PRODUCTS_BULK_${act.toUpperCase()}`, 'products', `${ids.length} items`, `Bulk ${act} on ${ids.length} products`);
-        prodUi.selected.clear();
-        await app.refresh(['products', 'productPrivate']);
-        app.toast(`Bulk ${act} completed (${ids.length}).`, 'success');
-        renderProducts(root, { app });
-      } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+          await app.log(`PRODUCTS_BULK_${act.toUpperCase()}`, 'products', `${ids.length} items`, `Bulk ${act} on ${ids.length} products`);
+          prodUi.selected.clear();
+          await app.refresh(['products', 'productPrivate']);
+          app.toast(`Bulk ${act} completed (${ids.length}).`, 'success');
+          renderProducts(root, { app });
+        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+      }, 'Updating…');
     };
   });
 
+  app.bindKebabMenus(root, (key) => {
+    const id = key.replace('prod:', '');
+    const p = state.cache.products.find(x => x.id === id);
+    if (!p) return [];
+    return [
+      { label: 'View Details', icon: 'eye', onClick: () => openProductDetailsDrawer(p.id, app, () => renderProducts(root, { app })) },
+      { label: 'Edit Product', icon: 'edit', onClick: () => openProductModal(p, app, () => renderProducts(root, { app })) },
+      { label: 'Duplicate / New Colourway', icon: 'copy', onClick: () => openProductModal({ ...p, id: null, title: `${p.title} (Copy)`, colour: '', slug: '' }, app, () => renderProducts(root, { app }), { isDuplicate: true }) },
+      { label: 'Print Labels', icon: 'printer', onClick: () => triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${buildSkuRows([p], getCostPrice).map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`) },
+      { separator: true },
+      {
+        label: p.active !== false ? 'Deactivate' : 'Activate', icon: 'check',
+        onClick: async () => {
+          await updateDoc(doc(db, COLLECTIONS.products, p.id), { active: !(p.active !== false), updatedAt: serverTimestamp() });
+          await app.log('PRODUCT_STATUS_TOGGLED', 'product', p.id, `${p.title} → ${p.active !== false ? 'Inactive' : 'Active'}`);
+          await app.refresh(['products']);
+          renderProducts(root, { app });
+        }
+      },
+      {
+        label: 'Delete Product', icon: 'trash', variant: 'danger',
+        onClick: async () => {
+          const ok = await app.confirmDialog({ title: 'Delete Product', message: `Delete <strong>${esc(p.title)}</strong> (${esc(p.colour || 'Standard')})?`, confirmText: 'Delete', danger: true });
+          if (!ok) return;
+          await deleteDoc(doc(db, COLLECTIONS.products, p.id));
+          await deleteDoc(doc(db, COLLECTIONS.productPrivate, p.id)).catch(() => {});
+          await app.log('PRODUCT_DELETED', 'product', p.id, `Deleted ${p.title} (${p.styleCode})`);
+          await app.refresh(['products', 'productPrivate']);
+          app.toast('Product deleted.', 'success');
+          renderProducts(root, { app });
+        }
+      }
+    ];
+  });
+
   root.querySelector('#prod-add-btn').onclick = () => openProductModal(null, app, () => renderProducts(root, { app }));
-  root.querySelectorAll('[data-pedit]').forEach(b => b.onclick = () => {
-    const p = state.cache.products.find(x => x.id === b.dataset.pedit);
-    openProductModal(p, app, () => renderProducts(root, { app }));
-  });
-  root.querySelectorAll('[data-pdup]').forEach(b => b.onclick = () => {
-    const p = state.cache.products.find(x => x.id === b.dataset.pdup);
-    openProductModal({ ...p, id: null, title: `${p.title} (Copy)`, colour: '', slug: '' }, app, () => renderProducts(root, { app }), { isDuplicate: true });
-  });
-  root.querySelectorAll('[data-ptog]').forEach(b => b.onclick = async () => {
-    const p = state.cache.products.find(x => x.id === b.dataset.ptog);
-    try {
-      await updateDoc(doc(db, COLLECTIONS.products, p.id), { active: !(p.active !== false), updatedAt: serverTimestamp() });
-      await app.log('PRODUCT_STATUS_TOGGLED', 'product', p.id, `${p.title} → ${p.active !== false ? 'Inactive' : 'Active'}`);
-      await app.refresh(['products']);
-      renderProducts(root, { app });
-    } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-  });
-  root.querySelectorAll('[data-pdel]').forEach(b => b.onclick = async () => {
-    const p = state.cache.products.find(x => x.id === b.dataset.pdel);
-    const ok = await app.confirmDialog({ title: 'Delete Product', message: `Delete <strong>${esc(p.title)}</strong> (${esc(p.colour || 'Standard')})?`, confirmText: 'Delete', danger: true });
-    if (!ok) return;
-    try {
-      await deleteDoc(doc(db, COLLECTIONS.products, p.id));
-      await deleteDoc(doc(db, COLLECTIONS.productPrivate, p.id)).catch(() => {});
-      await app.log('PRODUCT_DELETED', 'product', p.id, `Deleted ${p.title} (${p.styleCode})`);
-      await app.refresh(['products', 'productPrivate']);
-      app.toast('Product deleted.', 'success');
-      renderProducts(root, { app });
-    } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-  });
   root.querySelector('#prod-export-btn').onclick = () => {
     downloadCsv('xcmen-products', ['id', 'title', 'styleCode', 'colour', 'brand', 'category', 'price', 'costPrice', 'totalStock', 'sizeSystem', 'sizes', 'active', 'featured', 'slug'],
       filtered.map(p => ({
         id: p.id, title: p.title || '', styleCode: p.styleCode || '', colour: p.colour || '',
         brand: p.brandName || '', category: p.categoryName || '', price: p.price || 0,
-        costPrice: getCostPrice(p.id), totalStock: p.totalStock || 0, sizeSystem: p.sizeSystem || 'Alpha',
-        sizes: Object.entries(p.sizeStock || {}).map(([k, v]) => `${k}:${v}`).join('|'),
+        costPrice: getCostPrice(p.id), totalStock: totalStockOf(p), sizeSystem: p.sizeSystem || 'Alpha',
+        sizes: sortSizeEntries(p.sizeStock || {}).map(([k, v]) => `${k}:${v}`).join('|'),
         active: p.active !== false, featured: !!p.featured, slug: p.slug || ''
       })));
     app.toast('Products exported to CSV.', 'success');
@@ -284,33 +450,60 @@ export async function renderProducts(root, { app, params = {} }) {
 export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
   const { state } = app;
   const isEdit = !!(existing && existing.id && !opts.isDuplicate);
+  const draftKey = isEdit ? `product:${existing.id}` : 'product:new';
   let images = Array.isArray(existing?.images) ? [...existing.images] : [];
   const initSystem = existing?.sizeSystem || 'Alpha';
   let sizeRows = Object.keys(existing?.sizeStock || {}).length
-    ? Object.keys(existing.sizeStock).map(sz => ({
+    ? sortSizes(Object.keys(existing.sizeStock)).map(sz => ({
         size: sz,
         sku: existing.sizeSkus?.[sz] || '',
         stock: Number(existing.sizeStock[sz] ?? 0),
         reorder: Number(existing.reorderLevels?.[sz] ?? existing.defaultReorderLevel ?? 5),
         barcode: existing.sizeBarcodes?.[sz] || ''
       }))
-    : (SIZE_SYSTEMS[initSystem] || ['S', 'M', 'L', 'XL']).map(sz => ({ size: sz, sku: '', stock: 0, reorder: 5, barcode: '' }));
+    : sortSizes(SIZE_SYSTEMS[initSystem] || ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL']).map(sz => ({ size: sz, sku: '', stock: 0, reorder: 5, barcode: '' }));
 
   const costVal = existing?.id ? app.getCostPrice(existing.id) : (opts.presetCost ?? '');
+  const initHex = existing?.colourHex || '#1b2a4a';
+  let draftCtl = null;
 
   app.openModal({
     title: isEdit ? `Edit Product — ${existing.title}` : (opts.isColourway ? 'Add New Colourway Product' : 'Add Product'),
     subtitle: 'Cost price is saved in private collection product_private (never exposed to storefront).',
     size: 'xl',
     body: `
+      <div id="pm-draft-slot"></div>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+        <span class="draft-status-pill hidden" data-draft-indicator></span>
+      </div>
+
       <div class="form-grid">
         <div class="field col-span-2"><label>Product Title *</label><input id="pm-title" type="text" value="${esc(existing?.title || '')}" placeholder="Classic Oxford Shirt – Navy" /></div>
         <div class="field"><label>Style Code * (Uppercase — links colourways)</label><input id="pm-style" type="text" class="mono" style="text-transform:uppercase" value="${esc(existing?.styleCode || '')}" placeholder="XC101" /></div>
-        <div class="field"><label>Colour Name *</label><div style="display:flex;gap:8px"><input id="pm-colour" type="text" value="${esc(existing?.colour || '')}" placeholder="Navy" /><input id="pm-hex" type="color" value="${esc(existing?.colourHex || '#1e3a5f')}" title="Colour swatch" /></div></div>
         <div class="field"><label>Category *</label><select id="pm-cat"><option value="">Select category…</option>${state.cache.categories.map(c => `<option value="${esc(c.id)}" ${existing?.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+
+        <!-- Visual Color Picker -->
+        <div class="field col-span-2">
+          <label>Colour Name &amp; Color Picker *</label>
+          <div class="color-picker-panel">
+            <div class="color-picker-top">
+              <input id="pm-hex" type="color" value="${esc(initHex)}" title="Pick colour" />
+              <input id="pm-colour" type="text" value="${esc(existing?.colour || '')}" placeholder="e.g. Navy, Black, Olive" />
+              <input id="pm-hex-txt" type="text" class="mono" data-hex value="${esc(initHex.toUpperCase())}" placeholder="#1B2A4A" maxlength="7" />
+            </div>
+            <div class="color-swatch-grid" id="pm-swatches">
+              ${MENSWEAR_COLORS.map(c => `
+                <button type="button" class="color-chip ${(existing?.colour || '').toLowerCase() === c.name.toLowerCase() ? 'selected' : ''}" data-sw-name="${esc(c.name)}" data-sw-hex="${esc(c.hex)}">
+                  <span class="color-chip-dot" style="background:${esc(c.hex)}"></span>${esc(c.name)}
+                </button>`).join('')}
+            </div>
+          </div>
+        </div>
+
         <div class="field"><label>Brand</label><select id="pm-brand"><option value="">— No Brand —</option>${state.cache.brands.map(b => `<option value="${esc(b.id)}" ${existing?.brandId === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Selling Price (${esc(app.currency())}) *</label><input id="pm-price" type="number" min="0" step="0.01" value="${esc(existing?.price ?? '')}" /></div>
         <div class="field"><label>Cost Price (Admin Only — Private)</label><input id="pm-cost" type="number" min="0" step="0.01" value="${esc(costVal)}" placeholder="Hidden from storefront" /></div>
+        <div class="field"><label>URL Slug</label><input id="pm-slug" type="text" value="${esc(existing?.slug || '')}" placeholder="auto-generated" /></div>
         <div class="field col-span-2"><label>Description</label><textarea id="pm-desc" rows="3" placeholder="Craftsmanship, fabric feel, care details…">${esc(existing?.description || '')}</textarea></div>
       </div>
 
@@ -329,7 +522,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
       <!-- Sizes, SKUs & Stock -->
       <div class="panel mb-3">
         <div class="panel-header">
-          <h3>Sizes, SKUs, Stock &amp; Reorder Levels</h3>
+          <h3>Sizes, SKUs, Stock &amp; Reorder Levels (XS → 3XL)</h3>
           <div class="btn-row">
             <select id="pm-size-sys" style="width:auto;height:30px;font-size:12px">
               ${Object.keys(SIZE_SYSTEMS).map(s => `<option value="${s}" ${initSystem === s ? 'selected' : ''}>${s}</option>`).join('')}
@@ -339,7 +532,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
           </div>
         </div>
         <div class="panel-body">
-          <div class="text-xs text-muted mb-2">Columns: Size · Unique Size-Level SKU · Stock Qty · Reorder Alert · Barcode (defaults to SKU)</div>
+          <div class="text-xs text-muted mb-2">SKU format: <code>{STYLECODE}{COLOR}{SIZE}</code> (e.g. <code>XC101NAVYL</code>) · Barcode defaults to SKU</div>
           <div id="pm-size-list" class="size-grid"></div>
         </div>
       </div>
@@ -349,17 +542,46 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
         <div class="field"><label>Fabric (Optional)</label><input id="pm-fabric" type="text" value="${esc(existing?.fabric || '')}" placeholder="100% Combed Cotton" /></div>
         <div class="field"><label>Fit (Optional)</label><input id="pm-fit" type="text" value="${esc(existing?.fit || '')}" placeholder="Regular / Slim / Relaxed" /></div>
         <div class="field"><label>Tags (comma separated)</label><input id="pm-tags" type="text" value="${esc((existing?.tags || []).join(', '))}" placeholder="new, summer, cotton" /></div>
-        <div class="field"><label>URL Slug</label><input id="pm-slug" type="text" value="${esc(existing?.slug || '')}" placeholder="auto-generated" /></div>
         <div class="field"><label>SEO Title</label><input id="pm-seo-title" type="text" value="${esc(existing?.seoTitle || '')}" /></div>
-        <div class="field"><label>SEO Description</label><input id="pm-seo-desc" type="text" value="${esc(existing?.seoDescription || '')}" /></div>
+        <div class="field col-span-2"><label>SEO Description</label><input id="pm-seo-desc" type="text" value="${esc(existing?.seoDescription || '')}" /></div>
       </div>
       <div class="btn-row mt-2">
         <label class="switch"><input type="checkbox" id="pm-active" ${existing?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active (Visible on Storefront)</span></label>
         <label class="switch" style="margin-left:16px"><input type="checkbox" id="pm-featured" ${existing?.featured ? 'checked' : ''} /><span class="switch-track"></span><span>Featured Product</span></label>
       </div>
     `,
-    footer: `<button class="btn btn-secondary" id="pm-cancel">Cancel</button><button class="btn btn-primary" id="pm-save">${isEdit ? 'Save Changes' : 'Create Product'}</button>`,
+    footer: `
+      <button type="button" class="btn btn-secondary" id="pm-save-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button>
+      <button type="button" class="btn btn-secondary" id="pm-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="pm-save">${isEdit ? 'Save Changes' : 'Create Product'}</button>
+    `,
     onMount: (mb, mf) => {
+      const hexInp = mb.querySelector('#pm-hex');
+      const hexTxt = mb.querySelector('#pm-hex-txt');
+      const colInp = mb.querySelector('#pm-colour');
+
+      const syncSwatches = () => {
+        const cn = colInp.value.trim().toLowerCase();
+        mb.querySelectorAll('.color-chip').forEach(ch => {
+          ch.classList.toggle('selected', ch.dataset.swName.toLowerCase() === cn || ch.dataset.swHex.toLowerCase() === hexInp.value.toLowerCase());
+        });
+      };
+      hexInp.oninput = () => { hexTxt.value = hexInp.value.toUpperCase(); syncSwatches(); };
+      hexTxt.oninput = () => {
+        const v = hexTxt.value.trim();
+        if (/^#[0-9a-f]{6}$/i.test(v)) { hexInp.value = v; syncSwatches(); }
+      };
+      colInp.oninput = syncSwatches;
+      mb.querySelectorAll('.color-chip').forEach(ch => {
+        ch.onclick = () => {
+          colInp.value = ch.dataset.swName;
+          hexInp.value = ch.dataset.swHex;
+          hexTxt.value = ch.dataset.swHex.toUpperCase();
+          syncSwatches();
+          draftCtl?.saveNow();
+        };
+      });
+
       const renderImgs = () => {
         const list = mb.querySelector('#pm-img-list');
         if (!images.length) { list.innerHTML = `<p class="text-xs text-muted" style="margin:0">No images added yet (max 5).</p>`; return; }
@@ -373,10 +595,10 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
               <button type="button" class="icon-btn sm text-danger" data-idel="${i}">×</button>
             </div>
           </div>`).join('');
-        list.querySelectorAll('[data-imain]').forEach(b => b.onclick = () => { const i = Number(b.dataset.imain); const [m] = images.splice(i, 1); images.unshift(m); renderImgs(); });
-        list.querySelectorAll('[data-iup]').forEach(b => b.onclick = () => { const i = Number(b.dataset.iup); [images[i - 1], images[i]] = [images[i], images[i - 1]]; renderImgs(); });
-        list.querySelectorAll('[data-idn]').forEach(b => b.onclick = () => { const i = Number(b.dataset.idn); [images[i + 1], images[i]] = [images[i], images[i + 1]]; renderImgs(); });
-        list.querySelectorAll('[data-idel]').forEach(b => b.onclick = () => { images.splice(Number(b.dataset.idel), 1); renderImgs(); });
+        list.querySelectorAll('[data-imain]').forEach(b => b.onclick = () => { const i = Number(b.dataset.imain); const [m] = images.splice(i, 1); images.unshift(m); renderImgs(); draftCtl?.saveNow(); });
+        list.querySelectorAll('[data-iup]').forEach(b => b.onclick = () => { const i = Number(b.dataset.iup); [images[i - 1], images[i]] = [images[i], images[i - 1]]; renderImgs(); draftCtl?.saveNow(); });
+        list.querySelectorAll('[data-idn]').forEach(b => b.onclick = () => { const i = Number(b.dataset.idn); [images[i + 1], images[i]] = [images[i], images[i + 1]]; renderImgs(); draftCtl?.saveNow(); });
+        list.querySelectorAll('[data-idel]').forEach(b => b.onclick = () => { images.splice(Number(b.dataset.idel), 1); renderImgs(); draftCtl?.saveNow(); });
       };
       renderImgs();
 
@@ -385,7 +607,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
         const url = inp.value.trim();
         if (images.length >= 5) return app.toast('Maximum 5 images allowed per product.', 'warning');
         if (!isValidImageUrl(url)) return app.toast('Enter a valid http(s) image URL.', 'warning');
-        images.push(url); inp.value = ''; renderImgs();
+        images.push(url); inp.value = ''; renderImgs(); draftCtl?.saveNow();
       };
 
       const renderSizes = () => {
@@ -405,14 +627,14 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
             sizeRows[Number(idx)][field] = (field === 'stock' || field === 'reorder') ? Math.max(0, Number(el.value || 0)) : el.value;
           };
         });
-        list.querySelectorAll('[data-sdel]').forEach(el => el.onclick = () => { sizeRows.splice(Number(el.dataset.sdel), 1); renderSizes(); });
+        list.querySelectorAll('[data-sdel]').forEach(el => el.onclick = () => { sizeRows.splice(Number(el.dataset.sdel), 1); renderSizes(); draftCtl?.saveNow(); });
       };
       renderSizes();
 
       mb.querySelector('#pm-size-sys').onchange = (e) => {
         const presets = SIZE_SYSTEMS[e.target.value] || [];
         if (presets.length) {
-          sizeRows = presets.map(sz => ({ size: sz, sku: '', stock: 0, reorder: 5, barcode: '' }));
+          sizeRows = sortSizes(presets).map(sz => ({ size: sz, sku: '', stock: 0, reorder: 5, barcode: '' }));
           renderSizes();
         }
       };
@@ -420,119 +642,172 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
       mb.querySelector('#pm-gen-skus').onclick = () => {
         const st = mb.querySelector('#pm-style').value.trim().toUpperCase();
         const co = mb.querySelector('#pm-colour').value.trim();
+        sizeRows.sort((a, b) => sizeRank(a.size) - sizeRank(b.size));
         sizeRows.forEach(r => {
           if (r.size.trim()) {
-            r.sku = generateSku(st, co, r.size);
-            if (!r.barcode) r.barcode = r.sku;
+            const sku = generateSku(st, co, r.size);
+            r.sku = sku;
+            r.barcode = sku;
           }
         });
         renderSizes();
-        app.toast('Unique size-level SKUs generated.', 'info', 2000);
+        draftCtl?.saveNow();
+        app.toast('SKUs & barcodes generated in {STYLECODE}{COLOR}{SIZE} format.', 'info', 2200);
       };
 
-      mf.querySelector('#pm-cancel').onclick = app.closeModal;
-      mf.querySelector('#pm-save').onclick = async () => {
-        const title = mb.querySelector('#pm-title').value.trim();
-        const styleCode = mb.querySelector('#pm-style').value.trim().toUpperCase();
-        const colour = mb.querySelector('#pm-colour').value.trim();
-        const categoryId = mb.querySelector('#pm-cat').value;
-        const price = Number(mb.querySelector('#pm-price').value);
-        const costRaw = mb.querySelector('#pm-cost').value;
-        const costPrice = costRaw === '' ? 0 : Math.max(0, Number(costRaw));
-
-        if (!title || !styleCode || !colour || !categoryId || !Number.isFinite(price) || price < 0) {
-          return app.toast('Fill required fields: Title, Style Code, Colour, Category, and valid Price.', 'warning');
-        }
-
-        // Duplicate colourway check for same styleCode
-        const dupColour = state.cache.products.find(p =>
-          p.id !== (isEdit ? existing.id : null) &&
-          (p.styleCode || '').toUpperCase() === styleCode &&
-          (p.colour || '').toLowerCase() === colour.toLowerCase()
-        );
-        if (dupColour) return app.toast(`Colourway "${colour}" already exists for style ${styleCode}.`, 'warning');
-
-        // Build size maps & detect duplicate SKUs
-        const sizeStock = {}, sizeSkus = {}, reorderLevels = {}, sizeBarcodes = {};
-        const seenInForm = new Set();
-        const otherSkus = new Set();
-        state.cache.products.forEach(p => {
-          if (isEdit && p.id === existing.id) return;
-          Object.values(p.sizeSkus || {}).forEach(s => { if (s) otherSkus.add(String(s).toUpperCase()); });
-        });
-
-        for (const r of sizeRows) {
-          const sz = r.size.trim().toUpperCase();
-          if (!sz) continue;
-          const sku = (r.sku.trim() || generateSku(styleCode, colour, sz)).toUpperCase();
-          if (seenInForm.has(sku) || otherSkus.has(sku)) {
-            return app.toast(`Duplicate SKU detected: ${sku}. Every size SKU must be unique.`, 'error');
-          }
-          seenInForm.add(sku);
-          sizeStock[sz] = Math.max(0, Math.floor(Number(r.stock || 0)));
-          sizeSkus[sz] = sku;
-          reorderLevels[sz] = Math.max(0, Math.floor(Number(r.reorder ?? 5)));
-          sizeBarcodes[sz] = (r.barcode.trim() || sku).toUpperCase();
-        }
-        if (!Object.keys(sizeStock).length) return app.toast('Add at least one size.', 'warning');
-
-        const cat = state.cache.categories.find(c => c.id === categoryId);
-        const brandId = mb.querySelector('#pm-brand').value;
-        const brand = state.cache.brands.find(b => b.id === brandId);
-        const totalStock = Object.values(sizeStock).reduce((s, n) => s + n, 0);
-        const slug = mb.querySelector('#pm-slug').value.trim() || slugify(`${title} ${colour}`);
-
-        // Public product payload (NO costPrice!)
-        const payload = {
-          title, styleCode, colour, colourHex: mb.querySelector('#pm-hex').value,
-          categoryId, categoryName: cat?.name || '', category: cat?.name || '',
-          brandId: brandId || '', brandName: brand?.name || '', brand: brand?.name || '',
-          description: mb.querySelector('#pm-desc').value.trim(),
-          images: images.slice(0, 5),
-          price,
+      // Wire Draft Engine (auto-save + manual Save Draft + Restore/Discard banner)
+      draftCtl = app.attachFormDraft(mb, {
+        key: draftKey,
+        bannerHost: mb.querySelector('#pm-draft-slot'),
+        saveBtn: mf.querySelector('#pm-save-draft'),
+        getData: () => ({
+          title: mb.querySelector('#pm-title').value,
+          styleCode: mb.querySelector('#pm-style').value,
+          colour: colInp.value,
+          colourHex: hexInp.value,
+          categoryId: mb.querySelector('#pm-cat').value,
+          brandId: mb.querySelector('#pm-brand').value,
+          price: mb.querySelector('#pm-price').value,
+          cost: mb.querySelector('#pm-cost').value,
+          slug: mb.querySelector('#pm-slug').value,
+          description: mb.querySelector('#pm-desc').value,
+          fabric: mb.querySelector('#pm-fabric').value,
+          fit: mb.querySelector('#pm-fit').value,
+          tags: mb.querySelector('#pm-tags').value,
+          seoTitle: mb.querySelector('#pm-seo-title').value,
+          seoDescription: mb.querySelector('#pm-seo-desc').value,
           sizeSystem: mb.querySelector('#pm-size-sys').value,
-          sizeStock, sizeSkus, sizeBarcodes, reorderLevels,
-          skuPrefix: `XC-${styleCode}-${colour.toUpperCase().slice(0, 4)}`,
-          totalStock, inStock: totalStock > 0,
-          fabric: mb.querySelector('#pm-fabric').value.trim(),
-          fit: mb.querySelector('#pm-fit').value.trim(),
-          tags: mb.querySelector('#pm-tags').value.split(',').map(t => t.trim()).filter(Boolean),
-          slug,
-          seoTitle: mb.querySelector('#pm-seo-title').value.trim(),
-          seoDescription: mb.querySelector('#pm-seo-desc').value.trim(),
           active: mb.querySelector('#pm-active').checked,
           featured: mb.querySelector('#pm-featured').checked,
-          updatedAt: serverTimestamp(),
-          updatedAtMs: Date.now()
-        };
+          images,
+          sizeRows
+        }),
+        applyData: (d) => {
+          mb.querySelector('#pm-title').value = d.title || '';
+          mb.querySelector('#pm-style').value = d.styleCode || '';
+          colInp.value = d.colour || '';
+          if (d.colourHex) { hexInp.value = d.colourHex; hexTxt.value = d.colourHex.toUpperCase(); }
+          mb.querySelector('#pm-cat').value = d.categoryId || '';
+          mb.querySelector('#pm-brand').value = d.brandId || '';
+          mb.querySelector('#pm-price').value = d.price ?? '';
+          mb.querySelector('#pm-cost').value = d.cost ?? '';
+          mb.querySelector('#pm-slug').value = d.slug || '';
+          mb.querySelector('#pm-desc').value = d.description || '';
+          mb.querySelector('#pm-fabric').value = d.fabric || '';
+          mb.querySelector('#pm-fit').value = d.fit || '';
+          mb.querySelector('#pm-tags').value = d.tags || '';
+          mb.querySelector('#pm-seo-title').value = d.seoTitle || '';
+          mb.querySelector('#pm-seo-desc').value = d.seoDescription || '';
+          if (d.sizeSystem) mb.querySelector('#pm-size-sys').value = d.sizeSystem;
+          if (d.active !== undefined) mb.querySelector('#pm-active').checked = !!d.active;
+          if (d.featured !== undefined) mb.querySelector('#pm-featured').checked = !!d.featured;
+          if (Array.isArray(d.images)) { images = [...d.images]; renderImgs(); }
+          if (Array.isArray(d.sizeRows)) { sizeRows = d.sizeRows.map(x => ({ ...x })); renderSizes(); }
+          syncSwatches();
+        }
+      });
 
-        try {
-          let prodId = isEdit ? existing.id : doc(collection(db, COLLECTIONS.products)).id;
-          if (isEdit) {
-            await updateDoc(doc(db, COLLECTIONS.products, prodId), payload);
-          } else {
-            payload.createdAt = serverTimestamp();
-            payload.createdAtMs = Date.now();
-            await setDoc(doc(db, COLLECTIONS.products, prodId), payload);
+      mf.querySelector('#pm-cancel').onclick = app.closeModal;
+      mf.querySelector('#pm-save').onclick = async (e) => {
+        await app.withBtnLoading(e.currentTarget, async () => {
+          const title = mb.querySelector('#pm-title').value.trim();
+          const styleCode = mb.querySelector('#pm-style').value.trim().toUpperCase();
+          const colour = colInp.value.trim();
+          const categoryId = mb.querySelector('#pm-cat').value;
+          const price = Number(mb.querySelector('#pm-price').value);
+          const costRaw = mb.querySelector('#pm-cost').value;
+          const costPrice = costRaw === '' ? 0 : Math.max(0, Number(costRaw));
+
+          if (!title || !styleCode || !colour || !categoryId || !Number.isFinite(price) || price < 0) {
+            return app.toast('Fill required fields: Title, Style Code, Colour, Category, and valid Price.', 'warning');
           }
-          // Store cost price strictly in private collection
-          await setDoc(doc(db, COLLECTIONS.productPrivate, prodId), {
-            costPrice, updatedAt: serverTimestamp()
-          }, { merge: true });
 
-          await app.log(isEdit ? 'PRODUCT_UPDATED' : 'PRODUCT_CREATED', 'product', prodId, `${title} (${styleCode} · ${colour})`, null, { price, styleCode, colour, totalStock });
-          await app.refresh(['products', 'productPrivate']);
-          app.closeModal();
-          app.toast(isEdit ? 'Product updated.' : 'Product created.', 'success');
-          onSaved();
-        } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+          const dupColour = state.cache.products.find(p =>
+            p.id !== (isEdit ? existing.id : null) &&
+            (p.styleCode || '').toUpperCase() === styleCode &&
+            (p.colour || '').toLowerCase() === colour.toLowerCase()
+          );
+          if (dupColour) return app.toast(`Colourway "${colour}" already exists for style ${styleCode}.`, 'warning');
+
+          const orderedRows = [...sizeRows].sort((a, b) => sizeRank(a.size) - sizeRank(b.size));
+          const sizeStock = {}, sizeSkus = {}, reorderLevels = {}, sizeBarcodes = {};
+          const seenInForm = new Set();
+          const otherSkus = new Set();
+          state.cache.products.forEach(p => {
+            if (isEdit && p.id === existing.id) return;
+            Object.values(p.sizeSkus || {}).forEach(s => { if (s) otherSkus.add(String(s).toUpperCase()); });
+          });
+
+          for (const r of orderedRows) {
+            const sz = r.size.trim().toUpperCase();
+            if (!sz) continue;
+            const sku = (r.sku.trim() || generateSku(styleCode, colour, sz)).toUpperCase();
+            if (seenInForm.has(sku) || otherSkus.has(sku)) {
+              return app.toast(`Duplicate SKU detected: ${sku}. Every size SKU must be unique.`, 'error');
+            }
+            seenInForm.add(sku);
+            sizeStock[sz] = Math.max(0, Math.floor(Number(r.stock || 0)));
+            sizeSkus[sz] = sku;
+            reorderLevels[sz] = Math.max(0, Math.floor(Number(r.reorder ?? 5)));
+            sizeBarcodes[sz] = (r.barcode.trim() || sku).toUpperCase();
+          }
+          if (!Object.keys(sizeStock).length) return app.toast('Add at least one size.', 'warning');
+
+          const cat = state.cache.categories.find(c => c.id === categoryId);
+          const brandId = mb.querySelector('#pm-brand').value;
+          const brand = state.cache.brands.find(b => b.id === brandId);
+          const totalStock = Object.values(sizeStock).reduce((s, n) => s + n, 0);
+          const slug = mb.querySelector('#pm-slug').value.trim() || slugify(`${title} ${colour}`);
+          const cleanColour = colour.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+          const payload = {
+            title, styleCode, colour, colourHex: hexInp.value,
+            categoryId, categoryName: cat?.name || '', category: cat?.name || '',
+            brandId: brandId || '', brandName: brand?.name || '', brand: brand?.name || '',
+            description: mb.querySelector('#pm-desc').value.trim(),
+            images: images.slice(0, 5),
+            price,
+            sizeSystem: mb.querySelector('#pm-size-sys').value,
+            sizeStock, sizeSkus, sizeBarcodes, reorderLevels,
+            skuPrefix: `${styleCode}${cleanColour}`,
+            totalStock, inStock: totalStock > 0,
+            fabric: mb.querySelector('#pm-fabric').value.trim(),
+            fit: mb.querySelector('#pm-fit').value.trim(),
+            tags: mb.querySelector('#pm-tags').value.split(',').map(t => t.trim()).filter(Boolean),
+            slug,
+            seoTitle: mb.querySelector('#pm-seo-title').value.trim(),
+            seoDescription: mb.querySelector('#pm-seo-desc').value.trim(),
+            active: mb.querySelector('#pm-active').checked,
+            featured: mb.querySelector('#pm-featured').checked,
+            updatedAt: serverTimestamp(),
+            updatedAtMs: Date.now()
+          };
+
+          try {
+            const prodId = isEdit ? existing.id : doc(collection(db, COLLECTIONS.products)).id;
+            if (isEdit) await updateDoc(doc(db, COLLECTIONS.products, prodId), payload);
+            else {
+              payload.createdAt = serverTimestamp();
+              payload.createdAtMs = Date.now();
+              await setDoc(doc(db, COLLECTIONS.products, prodId), payload);
+            }
+            await setDoc(doc(db, COLLECTIONS.productPrivate, prodId), { costPrice, updatedAt: serverTimestamp() }, { merge: true });
+            draftCtl?.clear();
+            await app.log(isEdit ? 'PRODUCT_UPDATED' : 'PRODUCT_CREATED', 'product', prodId, `${title} (${styleCode} · ${colour})`, null, { price, styleCode, colour, totalStock });
+            await app.refresh(['products', 'productPrivate']);
+            app.closeModal();
+            app.toast(isEdit ? 'Product updated.' : 'Product created.', 'success');
+            onSaved();
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, isEdit ? 'Saving…' : 'Creating…');
       };
-    }
+    },
+    onClose: () => draftCtl?.destroy()
   });
 }
 
 // ============================================================================
-// 2. SKU & BARCODE MANAGEMENT (+ SCANNER & LABEL PRINTING)
+// 2. SKU & BARCODE MANAGEMENT (Grouped by Style Code Cards, XS → 3XL)
 // ============================================================================
 let skuSearch = '';
 
@@ -543,9 +818,17 @@ export async function renderSkus(root, { app }) {
   const q = skuSearch.trim().toLowerCase();
   const rows = allRows.filter(r => !q || [r.sku, r.barcode, r.styleCode, r.productTitle, r.colour, r.size].join(' ').toLowerCase().includes(q));
 
+  // Group by uppercase styleCode
+  const groups = new Map();
+  rows.forEach(r => {
+    if (!groups.has(r.styleCode)) groups.set(r.styleCode, []);
+    groups.get(r.styleCode).push(r);
+  });
+  const groupEntries = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>SKUs &amp; Barcodes</h2><p>${allRows.length} unique size-level SKUs · Standard scannable Code 128B vector barcodes.</p></div>
+      <div class="view-header-meta"><h2>SKUs &amp; Barcodes</h2><p>${allRows.length} unique size-level SKUs across ${groupEntries.length} style group(s) · Format: <code>{STYLECODE}{COLOR}{SIZE}</code> · Ordered XS → 3XL.</p></div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="sku-scan-btn">${icon('camera', 15)} Scan Barcode</button>
         <button class="btn btn-primary" id="sku-print-sheet">${icon('printer', 15)} Print Label Sheet</button>
@@ -554,29 +837,52 @@ export async function renderSkus(root, { app }) {
 
     ${duplicates.length ? `<div class="alert alert-danger"><strong>Duplicate SKU Alert:</strong> ${duplicates.map(([k, list]) => `<code class="mono">${esc(k)}</code> (${list.length} occurrences)`).join(', ')} — edit products to ensure uniqueness.</div>` : `<div class="alert alert-success">All ${allRows.length} size-level SKUs are unique across the catalog.</div>`}
 
-    <div class="panel">
-      <div class="toolbar">
+    <div class="panel mb-3">
+      <div class="toolbar" style="border-radius:var(--radius);border-bottom:0">
         <div class="search-field">${icon('search', 14)}<input id="sku-search" type="search" placeholder="Scan or type SKU, barcode, style code…" value="${esc(skuSearch)}" /></div>
         <span class="text-xs text-muted">Tip: USB barcode scanners work directly in this search box (press Enter to lookup).</span>
       </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Barcode</th><th>SKU</th><th>Product</th><th>Style / Colour</th><th>Size</th><th class="num">Stock</th><th class="num">Price</th><th class="text-right">Label</th></tr></thead>
-          <tbody>
-            ${rows.slice(0, 120).map(r => `
-              <tr>
-                <td style="width:165px">${renderCode128Svg(r.barcode, 28)}</td>
-                <td class="mono fw-600">${esc(r.sku)}</td>
-                <td>${esc(r.productTitle)}</td>
-                <td class="text-sm"><span class="mono">${esc(r.styleCode)}</span> · ${esc(r.colour)}</td>
-                <td><strong>${esc(r.size)}</strong></td>
-                <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
-                <td class="num">${esc(fmtMoney(r.price))}</td>
-                <td class="text-right"><button class="btn btn-sm btn-secondary" data-blabel="${esc(r.sku)}">Print</button></td>
-              </tr>`).join('') || `<tr><td colspan="8"><div class="empty-state"><strong>No matching SKUs</strong></div></td></tr>`}
-          </tbody>
-        </table>
-      </div>
+    </div>
+
+    <div class="style-card-grid">
+      ${groupEntries.length ? groupEntries.map(([code, list]) => {
+        const sorted = sortSkuRowsByColorAndSize(list);
+        const totalUnits = sorted.reduce((s, r) => s + r.qty, 0);
+        const colours = [...new Map(sorted.map(r => [r.colour, r.colourHex])).entries()];
+        return `
+          <div class="style-group-card">
+            <div class="style-group-head">
+              <div class="style-head-left">
+                <span class="style-code-pill">${esc(code)}</span>
+                <div class="swatch-stack">${colours.map(([cn, hex]) => `<span style="background:${esc(hex)}" title="${esc(cn)}"></span>`).join('')}</div>
+                <span class="text-sm fw-600">${esc(sorted[0]?.category || 'Uncategorized')}</span>
+              </div>
+              <div class="style-head-stats">
+                <span><strong>${sorted.length}</strong> SKU(s)</span>
+                <span><strong>${fmtNum(totalUnits)}</strong> unit(s)</span>
+                <button type="button" class="btn btn-sm btn-secondary" data-gprint="${esc(code)}">${icon('printer', 13)} Print Group</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table compact">
+                <thead><tr><th>Barcode</th><th>SKU</th><th>Product</th><th>Colour</th><th>Size</th><th class="num">Stock</th><th class="num">Price</th><th class="text-right" style="width:52px"></th></tr></thead>
+                <tbody>
+                  ${sorted.map(r => `
+                    <tr>
+                      <td style="width:165px">${renderCode128Svg(r.barcode, 26)}</td>
+                      <td class="mono fw-600 text-xs">${esc(r.sku)}</td>
+                      <td><span class="clickable-title fw-600" data-sview="${esc(r.productId)}">${esc(r.productTitle)}</span></td>
+                      <td class="text-sm"><span class="swatch" style="background:${esc(r.colourHex)}"></span>${esc(r.colour)}</td>
+                      <td><span class="size-pill ${r.qty <= 0 ? 'out' : (r.qty <= r.reorder ? 'low' : 'ok')}">${esc(r.size)}</span></td>
+                      <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
+                      <td class="num">${esc(fmtMoney(r.price))}</td>
+                      <td class="text-right">${app.renderKebabTrigger(`sku:${r.productId}::${r.size}`)}</td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>`;
+      }).join('') : `<div class="panel"><div class="empty-state"><strong>No matching SKUs</strong></div></div>`}
     </div>
   `;
 
@@ -586,31 +892,33 @@ export async function renderSkus(root, { app }) {
     if (e.key === 'Enter') {
       const term = searchInp.value.trim().toUpperCase();
       const match = allRows.find(r => r.sku.toUpperCase() === term || r.barcode.toUpperCase() === term);
-      if (match) {
-        app.toast(`Found: ${match.productTitle} (${match.colour} · ${match.size}) — Stock: ${match.qty}`, 'success', 4500);
-      } else if (term) {
-        app.toast(`No SKU/barcode found for "${term}"`, 'warning');
-      }
+      if (match) app.toast(`Found: ${match.productTitle} (${match.colour} · ${match.size}) — Stock: ${match.qty}`, 'success', 4500);
+      else if (term) app.toast(`No SKU/barcode found for "${term}"`, 'warning');
     }
   };
 
-  const labelHtml = (item) => `
-    <div class="barcode-label">
-      <div class="bl-brand">${esc(app.storeName())}</div>
-      <div class="bl-title">${esc(item.productTitle)}</div>
-      ${renderCode128Svg(item.barcode, 38)}
-      <div class="bl-meta"><span>${esc(item.colour)} · ${esc(item.size)}</span><strong>${esc(app.fmtMoney(item.price))}</strong></div>
-    </div>`;
+  root.querySelectorAll('[data-sview]').forEach(el => el.onclick = () => openProductDetailsDrawer(el.dataset.sview, app, () => renderSkus(root, { app })));
+  root.querySelectorAll('[data-gprint]').forEach(btn => btn.onclick = () => {
+    const list = sortSkuRowsByColorAndSize(groups.get(btn.dataset.gprint) || []);
+    if (list.length) triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${list.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
+  });
 
-  root.querySelectorAll('[data-blabel]').forEach(btn => btn.onclick = () => {
-    const item = allRows.find(r => r.sku === btn.dataset.blabel);
-    if (item) triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${Array(3).fill(labelHtml(item)).join('')}</div></div>`);
+  app.bindKebabMenus(root, (key) => {
+    const [prodId, size] = key.replace('sku:', '').split('::');
+    const item = rows.find(r => r.productId === prodId && r.size === size);
+    const p = state.cache.products.find(x => x.id === prodId);
+    if (!item || !p) return [];
+    return [
+      { label: 'View Product Details', icon: 'eye', onClick: () => openProductDetailsDrawer(p.id, app, () => renderSkus(root, { app })) },
+      { label: 'Print 3× Barcode Labels', icon: 'printer', onClick: () => triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${Array(3).fill(renderBarcodeLabel(item, app)).join('')}</div></div>`) },
+      { label: 'Edit Product', icon: 'edit', onClick: () => openProductModal(p, app, () => renderSkus(root, { app })) }
+    ];
   });
 
   root.querySelector('#sku-print-sheet').onclick = () => {
     const subset = rows.slice(0, 60);
     if (!subset.length) return app.toast('No SKUs to print.', 'warning');
-    triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${subset.map(labelHtml).join('')}</div></div>`);
+    triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${subset.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
   };
 
   root.querySelector('#sku-scan-btn').onclick = () => {
@@ -629,17 +937,13 @@ export async function renderSkus(root, { app }) {
           const term = String(code || '').trim().toUpperCase();
           const hit = allRows.find(r => r.barcode.toUpperCase() === term || r.sku.toUpperCase() === term);
           if (hit) {
-            skuSearch = hit.sku;
-            app.closeModal();
+            skuSearch = hit.sku; app.closeModal();
             app.toast(`Scanned: ${hit.productTitle} (${hit.colour}/${hit.size}) · Qty: ${hit.qty}`, 'success', 5000);
             renderSkus(root, { app });
-          } else {
-            app.toast(`No product matches barcode "${term}"`, 'warning');
-          }
+          } else app.toast(`No product matches barcode "${term}"`, 'warning');
         };
         mf.querySelector('#scan-lookup').onclick = () => lookup(mb.querySelector('#scan-manual').value);
         mb.querySelector('#scan-manual').onkeydown = (e) => { if (e.key === 'Enter') lookup(e.target.value); };
-
         const status = mb.querySelector('#scan-status');
         if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
           status.className = 'alert alert-warning';
@@ -649,20 +953,16 @@ export async function renderSkus(root, { app }) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
           const video = mb.querySelector('#scan-video');
-          video.srcObject = stream;
-          video.classList.remove('hidden');
+          video.srcObject = stream; video.classList.remove('hidden');
           status.textContent = 'Point camera at a Code 128 barcode…';
           const detector = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'qr_code'] });
           const tick = async () => {
             if (!stream) return;
-            try {
-              const found = await detector.detect(video);
-              if (found.length) { lookup(found[0].rawValue); return; }
-            } catch {}
+            try { const found = await detector.detect(video); if (found.length) { lookup(found[0].rawValue); return; } } catch {}
             requestAnimationFrame(tick);
           };
           tick();
-        } catch (err) {
+        } catch {
           status.className = 'alert alert-warning';
           status.textContent = 'Camera access denied or unavailable. Use manual/USB barcode input below.';
         }
@@ -673,143 +973,221 @@ export async function renderSkus(root, { app }) {
 }
 
 // ============================================================================
-// 3. COLOURWAY MANAGEMENT (Separate product docs linked by uppercase styleCode)
+// 3. COLOURWAY MANAGEMENT (Redesigned Studio Layout + XS → 3XL Matrix)
 // ============================================================================
-let cwSearch = '';
+let cwUi = { search: '', filter: 'all', openMatrices: new Set() };
 
 export async function renderColourways(root, { app }) {
   const { state, fmtMoney } = app;
-  const groups = new Map();
+  const allGroups = new Map();
   state.cache.products.forEach(p => {
     const code = (p.styleCode || 'UNASSIGNED').toUpperCase();
-    if (!groups.has(code)) groups.set(code, []);
-    groups.get(code).push(p);
+    if (!allGroups.has(code)) allGroups.set(code, []);
+    allGroups.get(code).push(p);
   });
 
-  const q = cwSearch.trim().toLowerCase();
-  const entries = [...groups.entries()].filter(([code, list]) =>
-    !q || code.toLowerCase().includes(q) || list.some(p => (p.title || '').toLowerCase().includes(q) || (p.colour || '').toLowerCase().includes(q))
-  ).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+  const multiCount = [...allGroups.values()].filter(l => l.length > 1).length;
+  const singleCount = allGroups.size - multiCount;
+  const q = cwUi.search.trim().toLowerCase();
+
+  const entries = [...allGroups.entries()]
+    .filter(([code, list]) => {
+      if (cwUi.filter === 'multi' && list.length < 2) return false;
+      if (cwUi.filter === 'single' && list.length > 1) return false;
+      if (!q) return true;
+      return code.toLowerCase().includes(q) || list.some(p => (p.title || '').toLowerCase().includes(q) || (p.colour || '').toLowerCase().includes(q));
+    })
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Colourway Management</h2><p>Each colourway is an independent product document sharing the same uppercase <code>styleCode</code>.</p></div>
+      <div class="view-header-meta"><h2>Colourway Studio</h2><p>Independent product documents grouped by uppercase <code>styleCode</code> · Storefront shows "More Colors" automatically for 2+ active colourways.</p></div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="cw-link-btn">${icon('link', 15)} Link Existing Product</button>
       </div>
     </div>
 
+    <div class="kpi-grid compact mb-3">
+      <div class="kpi-card"><span class="kpi-label">Style Groups</span><span class="kpi-value">${allGroups.size}</span></div>
+      <div class="kpi-card"><span class="kpi-label">Total Colourways</span><span class="kpi-value">${state.cache.products.length}</span></div>
+      <div class="kpi-card highlight"><span class="kpi-label">Multi-Colour Styles</span><span class="kpi-value">${multiCount}</span></div>
+      <div class="kpi-card"><span class="kpi-label">Single-Colour Styles</span><span class="kpi-value">${singleCount}</span></div>
+    </div>
+
     <div class="panel mb-3">
-      <div class="toolbar" style="border-radius:var(--radius);border-bottom:0">
-        <div class="search-field">${icon('search', 14)}<input id="cw-search" type="search" placeholder="Search style code, product, or colour…" value="${esc(cwSearch)}" /></div>
-        <span class="text-xs text-muted">${entries.length} style group(s) · Storefront shows "More Colors" automatically for groups with 2+ active colourways.</span>
+      <div class="toolbar" style="border-radius:var(--radius);border-bottom:0;justify-content:space-between">
+        <div class="search-field">${icon('search', 14)}<input id="cw-search" type="search" placeholder="Search style code, product, or colour…" value="${esc(cwUi.search)}" /></div>
+        <div class="filter-pills">
+          <button type="button" class="filter-pill ${cwUi.filter === 'all' ? 'active' : ''}" data-cwf="all">All (${allGroups.size})</button>
+          <button type="button" class="filter-pill ${cwUi.filter === 'multi' ? 'active' : ''}" data-cwf="multi">Multi-Colour (${multiCount})</button>
+          <button type="button" class="filter-pill ${cwUi.filter === 'single' ? 'active' : ''}" data-cwf="single">Single (${singleCount})</button>
+        </div>
       </div>
     </div>
 
-    ${entries.length ? entries.map(([code, list]) => {
-      const sizes = [...new Set(list.flatMap(p => Object.keys(p.sizeStock || {})))];
-      return `
-        <div class="colourway-group">
-          <div class="colourway-group-head">
-            <div>
-              <strong class="mono" style="font-size:15px">${esc(code)}</strong>
-              <span class="badge ${list.length > 1 ? 'badge-accent' : ''}" style="margin-left:8px">${list.length} colourway${list.length > 1 ? 's' : ''}</span>
+    <div class="style-card-grid">
+      ${entries.length ? entries.map(([code, list]) => {
+        const sortedList = [...list].sort((a, b) => String(a.colour || '').localeCompare(String(b.colour || '')));
+        const sizes = sortSizes([...new Set(sortedList.flatMap(p => Object.keys(p.sizeStock || {})))]);
+        const groupStock = sortedList.reduce((s, p) => s + totalStockOf(p), 0);
+        const matrixOpen = cwUi.openMatrices.has(code) || sortedList.length > 1;
+        return `
+          <div class="style-group-card">
+            <div class="style-group-head">
+              <div class="style-head-left">
+                <span class="style-code-pill">${esc(code)}</span>
+                <div class="swatch-stack">${sortedList.map(p => `<span style="background:${esc(p.colourHex || '#141619')}" title="${esc(p.colour || 'Standard')}"></span>`).join('')}</div>
+                <span class="badge ${sortedList.length > 1 ? 'badge-accent' : ''}">${sortedList.length} colourway${sortedList.length > 1 ? 's' : ''}</span>
+                <span class="text-xs text-muted">${esc(sortedList[0]?.categoryName || '')}</span>
+              </div>
+              <div class="style-head-stats">
+                <span><strong>${fmtNum(groupStock)}</strong> total units</span>
+                <button type="button" class="btn btn-sm btn-primary" data-cw-add="${esc(code)}">${icon('plus', 13)} Add Colourway</button>
+              </div>
             </div>
-            <button class="btn btn-sm btn-primary" data-cw-add="${esc(code)}">${icon('plus', 13)} Add Colourway to ${esc(code)}</button>
-          </div>
-          <div class="colourway-cards">
-            ${list.map(p => {
-              const img = safeUrl((p.images || [])[0] || '');
-              const stock = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
-              return `
-                <div class="colourway-card">
-                  ${img ? `<img class="colourway-card-img" src="${esc(img)}" alt="${esc(p.title)}" />` : `<div class="colourway-card-img" style="display:grid;place-items:center;color:var(--ink-muted);font-size:12px">No Image</div>`}
-                  <div class="colourway-card-body">
-                    <div class="fw-600 text-sm">${esc(p.title)}</div>
-                    <div class="text-xs"><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span><strong>${esc(p.colour || 'Standard')}</strong> · ${esc(fmtMoney(p.price || 0))}</div>
-                    <div class="text-xs text-muted">Total stock: <strong>${stock}</strong> · <span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'}">${p.active !== false ? 'Active' : 'Inactive'}</span></div>
-                    <div class="btn-row mt-2">
-                      <button class="btn btn-sm btn-secondary" data-cw-edit="${esc(p.id)}">Edit</button>
-                      ${list.length > 1 ? `<button class="btn btn-sm btn-ghost text-danger" data-cw-unlink="${esc(p.id)}">Unlink</button>` : ''}
+
+            <div class="cw-studio-grid">
+              ${sortedList.map(p => {
+                const img = safeUrl((p.images || [])[0] || '');
+                const stock = totalStockOf(p);
+                const pSizes = sortSizes(Object.keys(p.sizeStock || {}));
+                return `
+                  <div class="cw-studio-card">
+                    <div class="cw-media" data-cw-view="${esc(p.id)}">
+                      ${img ? `<img src="${esc(img)}" alt="${esc(p.title)}" />` : `<div class="cw-media-empty">No Image</div>`}
+                      <span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'} cw-media-badge">${p.active !== false ? 'Active' : 'Inactive'}</span>
+                      <div class="cw-media-menu">${app.renderKebabTrigger(`cw:${p.id}`, 'Colourway actions')}</div>
                     </div>
-                  </div>
-                </div>`;
-            }).join('')}
-          </div>
-          <div class="table-wrap" style="border-top:1px solid var(--border)">
-            <table class="data-table compact">
-              <thead><tr><th>Colourway (Derived View)</th>${sizes.map(s => `<th class="num">${esc(s)}</th>`).join('')}<th class="num">Total</th></tr></thead>
-              <tbody>
-                ${list.map(p => `<tr>
-                  <td><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</td>
-                  ${sizes.map(s => {
-                    const q = p.sizeStock?.[s];
-                    return `<td class="num">${q === undefined ? '—' : `<span class="${q <= 0 ? 'text-danger' : ''}">${q}</span>`}</td>`;
-                  }).join('')}
-                  <td class="num fw-600">${Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0)}</td>
-                </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>
-        </div>`;
-    }).join('') : `<div class="panel"><div class="empty-state"><strong>No style groups found</strong><p>Create products with uppercase style codes (e.g. XC101) to link colourways.</p></div></div>`}
+                    <div class="cw-body">
+                      <div class="cw-color-bar">
+                        <span><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span><strong>${esc(p.colour || 'Standard')}</strong></span>
+                        <strong class="tabular">${esc(fmtMoney(p.price || 0))}</strong>
+                      </div>
+                      <div class="text-xs text-muted truncate clickable-title" data-cw-view="${esc(p.id)}">${esc(p.title)}</div>
+                      <div class="size-pill-strip">
+                        ${pSizes.map(sz => {
+                          const q = Number(p.sizeStock?.[sz] ?? 0);
+                          const ro = Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5);
+                          return `<span class="size-pill ${q <= 0 ? 'out' : (q <= ro ? 'low' : 'ok')}" title="${sz}: ${q} units">${esc(sz)}:${q}</span>`;
+                        }).join('')}
+                      </div>
+                      <div class="text-xs text-muted" style="margin-top:auto;padding-top:4px;border-top:1px solid var(--border);display:flex;justify-content:space-between">
+                        <span>Total Stock</span><strong class="${stock <= 0 ? 'text-danger' : ''}">${fmtNum(stock)} units</strong>
+                      </div>
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+
+            <button type="button" class="cw-matrix-toggle" data-cw-mtog="${esc(code)}">
+              <span>Size × Colour Availability Matrix (Derived Live · XS → 3XL)</span>
+              <span>${matrixOpen ? 'Hide ▲' : 'Show ▼'}</span>
+            </button>
+            ${matrixOpen ? `
+              <div class="table-wrap" style="border-top:1px solid var(--border)">
+                <table class="data-table compact">
+                  <thead><tr><th>Colourway</th>${sizes.map(s => `<th class="num">${esc(s)}</th>`).join('')}<th class="num">Total</th></tr></thead>
+                  <tbody>
+                    ${sortedList.map(p => `<tr>
+                      <td><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span><strong>${esc(p.colour || 'Standard')}</strong></td>
+                      ${sizes.map(s => {
+                        const q = p.sizeStock?.[s];
+                        if (q === undefined) return `<td class="num text-muted">—</td>`;
+                        const ro = Number(p.reorderLevels?.[s] ?? p.defaultReorderLevel ?? 5);
+                        return `<td class="num"><span class="heat-cell ${q <= 0 ? 'out' : (q <= ro ? 'low' : 'ok')}">${q}</span></td>`;
+                      }).join('')}
+                      <td class="num fw-700">${totalStockOf(p)}</td>
+                    </tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>` : ''}
+          </div>`;
+      }).join('') : `<div class="panel"><div class="empty-state"><strong>No style groups match</strong><p>Create products with uppercase style codes (e.g. XC101) to link colourways.</p></div></div>`}
+    </div>
   `;
 
-  root.querySelector('#cw-search').oninput = debounce((e) => { cwSearch = e.target.value; renderColourways(root, { app }); }, 200);
-  root.querySelectorAll('[data-cw-edit]').forEach(b => b.onclick = () => {
-    const p = state.cache.products.find(x => x.id === b.dataset.cwEdit);
-    openProductModal(p, app, () => renderColourways(root, { app }));
+  root.querySelector('#cw-search').oninput = debounce((e) => { cwUi.search = e.target.value; renderColourways(root, { app }); }, 200);
+  root.querySelectorAll('[data-cwf]').forEach(b => b.onclick = () => { cwUi.filter = b.dataset.cwf; renderColourways(root, { app }); });
+  root.querySelectorAll('[data-cw-view]').forEach(el => el.onclick = (e) => {
+    if (e.target.closest('[data-kebab]')) return;
+    openProductDetailsDrawer(el.dataset.cwView, app, () => renderColourways(root, { app }));
+  });
+  root.querySelectorAll('[data-cw-mtog]').forEach(b => b.onclick = () => {
+    const code = b.dataset.cwMtog;
+    if (cwUi.openMatrices.has(code)) cwUi.openMatrices.delete(code);
+    else cwUi.openMatrices.add(code);
+    renderColourways(root, { app });
   });
   root.querySelectorAll('[data-cw-add]').forEach(b => b.onclick = () => {
-    const base = groups.get(b.dataset.cwAdd)?.[0];
+    const base = allGroups.get(b.dataset.cwAdd)?.[0];
     openProductModal({
       ...base, id: null, colour: '', colourHex: '#141619', images: [], slug: '',
       title: (base?.title || '').replace(/\s*[–-]\s*[^–-]+$/, ''),
-      sizeStock: Object.fromEntries(Object.keys(base?.sizeStock || { S: 0, M: 0, L: 0, XL: 0 }).map(k => [k, 0])),
+      sizeStock: Object.fromEntries(sortSizes(Object.keys(base?.sizeStock || { S: 0, M: 0, L: 0, XL: 0 })).map(k => [k, 0])),
       sizeSkus: {}, sizeBarcodes: {}
     }, app, () => renderColourways(root, { app }), { isColourway: true, presetCost: base ? app.getCostPrice(base.id) : '' });
   });
-  root.querySelectorAll('[data-cw-unlink]').forEach(b => b.onclick = async () => {
-    const p = state.cache.products.find(x => x.id === b.dataset.cwUnlink);
-    const newCode = `${p.styleCode}-SEP${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
-    const ok = await app.confirmDialog({ title: 'Unlink Colourway?', message: `Assign a separate style code <code>${newCode}</code> to <strong>${esc(p.title)}</strong> so it is no longer grouped with ${esc(p.styleCode)}?`, confirmText: 'Unlink' });
-    if (!ok) return;
-    try {
-      await updateDoc(doc(db, COLLECTIONS.products, p.id), { styleCode: newCode, updatedAt: serverTimestamp() });
-      await app.log('COLOURWAY_UNLINKED', 'product', p.id, `${p.styleCode} → ${newCode}`);
-      await app.refresh(['products']);
-      renderColourways(root, { app });
-    } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+
+  app.bindKebabMenus(root, (key) => {
+    const id = key.replace('cw:', '');
+    const p = state.cache.products.find(x => x.id === id);
+    if (!p) return [];
+    const groupSize = (allGroups.get((p.styleCode || 'UNASSIGNED').toUpperCase()) || []).length;
+    return [
+      { label: 'View Product Details', icon: 'eye', onClick: () => openProductDetailsDrawer(p.id, app, () => renderColourways(root, { app })) },
+      { label: 'Edit Colourway', icon: 'edit', onClick: () => openProductModal(p, app, () => renderColourways(root, { app })) },
+      { label: 'Duplicate Colourway', icon: 'copy', onClick: () => openProductModal({ ...p, id: null, colour: '', slug: '', images: [] }, app, () => renderColourways(root, { app }), { isColourway: true }) },
+      ...(groupSize > 1 ? [{ separator: true }, {
+        label: 'Unlink from Style Group', icon: 'link', variant: 'danger',
+        onClick: async () => {
+          const newCode = `${p.styleCode}SEP${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+          const ok = await app.confirmDialog({ title: 'Unlink Colourway?', message: `Assign a separate style code <code>${newCode}</code> to <strong>${esc(p.title)}</strong>?`, confirmText: 'Unlink' });
+          if (!ok) return;
+          await updateDoc(doc(db, COLLECTIONS.products, p.id), { styleCode: newCode, updatedAt: serverTimestamp() });
+          await app.log('COLOURWAY_UNLINKED', 'product', p.id, `${p.styleCode} → ${newCode}`);
+          await app.refresh(['products']); renderColourways(root, { app });
+        }
+      }] : [])
+    ];
   });
+
   root.querySelector('#cw-link-btn').onclick = () => {
+    let picker = null;
     app.openModal({
       title: 'Link Existing Product to Style Code',
       body: `
-        <div class="field"><label>Select Product</label><select id="lk-prod">${state.cache.products.map(p => `<option value="${esc(p.id)}">${esc(p.title)} (${esc(p.styleCode || '—')} · ${esc(p.colour || 'Std')})</option>`).join('')}</select></div>
-        <div class="field"><label>Target Uppercase Style Code</label><input id="lk-code" type="text" class="mono" style="text-transform:uppercase" placeholder="XC101" /></div>
+        <div class="field"><label>Select Product *</label><div id="lk-prod-picker"></div></div>
+        <div class="field"><label>Target Uppercase Style Code *</label><input id="lk-code" type="text" class="mono" style="text-transform:uppercase" placeholder="XC101" /></div>
       `,
       footer: `<button class="btn btn-secondary" id="lk-no">Cancel</button><button class="btn btn-primary" id="lk-yes">Link Product</button>`,
       onMount: (mb, mf) => {
+        picker = app.mountProductPicker(mb.querySelector('#lk-prod-picker'), {
+          products: state.cache.products,
+          placeholder: 'Search product to link…'
+        });
         mf.querySelector('#lk-no').onclick = app.closeModal;
-        mf.querySelector('#lk-yes').onclick = async () => {
-          const id = mb.querySelector('#lk-prod').value;
+        mf.querySelector('#lk-yes').onclick = async (e) => {
+          const id = picker?.getValue();
           const code = mb.querySelector('#lk-code').value.trim().toUpperCase();
-          if (!code) return app.toast('Enter a style code.', 'warning');
-          try {
-            await updateDoc(doc(db, COLLECTIONS.products, id), { styleCode: code, updatedAt: serverTimestamp() });
-            await app.log('COLOURWAY_LINKED', 'product', id, `Linked to styleCode ${code}`);
-            await app.refresh(['products']);
-            app.closeModal(); app.toast('Product linked to colourway group.', 'success');
-            renderColourways(root, { app });
-          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+          if (!id || !code) return app.toast('Select a product and enter a style code.', 'warning');
+          await app.withBtnLoading(e.currentTarget, async () => {
+            try {
+              await updateDoc(doc(db, COLLECTIONS.products, id), { styleCode: code, updatedAt: serverTimestamp() });
+              await app.log('COLOURWAY_LINKED', 'product', id, `Linked to styleCode ${code}`);
+              await app.refresh(['products']);
+              app.closeModal(); app.toast('Product linked to colourway group.', 'success');
+              renderColourways(root, { app });
+            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+          }, 'Linking…');
         };
-      }
+      },
+      onClose: () => picker?.destroy()
     });
   };
 }
 
 // ============================================================================
-// 4. CATEGORY MANAGEMENT
+// 4. CATEGORY MANAGEMENT (Kebab + Draft + Loading states)
 // ============================================================================
 export async function renderCategories(root, { app }) {
   const { state } = app;
@@ -830,35 +1208,26 @@ export async function renderCategories(root, { app }) {
     <div class="panel">
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Order</th><th>Category</th><th>Slug</th><th class="num">Products (Act / Inact)</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th>Order</th><th>Category</th><th>Slug</th><th class="num">Products (Act / Inact)</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${cats.length ? cats.map((c, idx) => {
               const cnt = prodCount(c.id, c.name);
               return `<tr>
-                <td style="width:90px">
-                  <div class="btn-row" style="gap:2px">
-                    <span class="mono text-xs" style="width:18px">${idx + 1}</span>
-                    <button class="icon-btn sm" data-cmove="${esc(c.id)}:-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                    <button class="icon-btn sm" data-cmove="${esc(c.id)}:1" ${idx === cats.length - 1 ? 'disabled' : ''}>↓</button>
-                  </div>
-                </td>
+                <td class="mono text-xs">${idx + 1}</td>
                 <td><div class="cell-product">${c.imageUrl ? `<img class="thumb sq" src="${esc(safeUrl(c.imageUrl))}" alt="${esc(c.name)}" />` : `<div class="thumb-placeholder sq">CAT</div>`}<div><strong>${esc(c.name)}</strong><div class="text-xs text-muted truncate" style="max-width:240px">${esc(c.description || '')}</div></div></div></td>
                 <td class="mono text-xs">${esc(c.slug || '')}</td>
                 <td class="num">${cnt.total} <span class="text-muted text-xs">(${cnt.active} / ${cnt.inactive})</span></td>
                 <td><span class="badge ${c.active !== false ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span></td>
-                <td class="text-right">
-                  <button class="icon-btn sm" data-cedit="${esc(c.id)}">${icon('edit', 14)}</button>
-                  <button class="icon-btn sm text-danger" data-cdel="${esc(c.id)}">${icon('trash', 14)}</button>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`cat:${c.id}`)}</td>
               </tr>`;
-            }).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No categories configured</strong><p>Click "Seed Initial 9 Categories" to create Shirts, T-shirts, Pants, Jeans, Shorts, Hoodies, Jackets, Socks &amp; Underwears.</p></div></td></tr>`}
+            }).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No categories configured</strong><p>Click "Seed Initial 9 Categories" to populate menswear categories.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
     </div>
   `;
 
-  root.querySelector('#cat-seed-btn').onclick = async () => {
+  root.querySelector('#cat-seed-btn').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
     try {
       let added = 0;
       for (const c of INITIAL_CATEGORIES) {
@@ -874,12 +1243,16 @@ export async function renderCategories(root, { app }) {
       app.toast(`Added ${added} initial categories.`, 'success');
       renderCategories(root, { app });
     } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-  };
+  }, 'Seeding…');
 
   const openCatModal = (cat = null) => {
+    const draftKey = cat ? `category:${cat.id}` : 'category:new';
+    let draftCtl = null;
     app.openModal({
       title: cat ? `Edit Category — ${cat.name}` : 'Add Category',
       body: `
+        <div id="ct-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="field"><label>Category Name *</label><input id="ct-name" type="text" value="${esc(cat?.name || '')}" /></div>
         <div class="form-grid">
           <div class="field"><label>Slug</label><input id="ct-slug" type="text" value="${esc(cat?.slug || '')}" placeholder="auto" /></div>
@@ -889,10 +1262,15 @@ export async function renderCategories(root, { app }) {
         <div class="field"><label>Description</label><textarea id="ct-desc" rows="2">${esc(cat?.description || '')}</textarea></div>
         <label class="switch"><input type="checkbox" id="ct-active" ${cat?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active (Visible on Storefront)</span></label>
       `,
-      footer: `<button class="btn btn-secondary" id="ct-no">Cancel</button><button class="btn btn-primary" id="ct-yes">Save Category</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="ct-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="ct-no">Cancel</button><button class="btn btn-primary" id="ct-yes">Save Category</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#ct-draft-slot'), saveBtn: mf.querySelector('#ct-draft'),
+          getData: () => ({ name: mb.querySelector('#ct-name').value, slug: mb.querySelector('#ct-slug').value, order: mb.querySelector('#ct-order').value, imageUrl: mb.querySelector('#ct-img').value, desc: mb.querySelector('#ct-desc').value, active: mb.querySelector('#ct-active').checked }),
+          applyData: (d) => { mb.querySelector('#ct-name').value = d.name || ''; mb.querySelector('#ct-slug').value = d.slug || ''; mb.querySelector('#ct-order').value = d.order ?? 1; mb.querySelector('#ct-img').value = d.imageUrl || ''; mb.querySelector('#ct-desc').value = d.desc || ''; mb.querySelector('#ct-active').checked = d.active !== false; }
+        });
         mf.querySelector('#ct-no').onclick = app.closeModal;
-        mf.querySelector('#ct-yes').onclick = async () => {
+        mf.querySelector('#ct-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const name = mb.querySelector('#ct-name').value.trim();
           if (!name) return app.toast('Name is required.', 'warning');
           const slug = mb.querySelector('#ct-slug').value.trim() || slugify(name);
@@ -906,79 +1284,97 @@ export async function renderCategories(root, { app }) {
           try {
             if (cat) await updateDoc(doc(db, COLLECTIONS.categories, cat.id), payload);
             else await setDoc(doc(db, COLLECTIONS.categories, slug), { ...payload, createdAt: serverTimestamp() });
+            draftCtl?.clear();
             await app.log(cat ? 'CATEGORY_UPDATED' : 'CATEGORY_CREATED', 'category', slug, name);
             await app.refresh(['categories']);
             app.closeModal(); app.toast('Category saved.', 'success');
             renderCategories(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
 
   root.querySelector('#cat-add-btn').onclick = () => openCatModal(null);
-  root.querySelectorAll('[data-cedit]').forEach(b => b.onclick = () => openCatModal(cats.find(x => x.id === b.dataset.cedit)));
-  root.querySelectorAll('[data-cmove]').forEach(b => b.onclick = async () => {
-    const [id, dir] = b.dataset.cmove.split(':');
+
+  app.bindKebabMenus(root, (key) => {
+    const id = key.replace('cat:', '');
     const idx = cats.findIndex(x => x.id === id);
-    const swap = idx + Number(dir);
-    if (swap < 0 || swap >= cats.length) return;
-    await updateDoc(doc(db, COLLECTIONS.categories, cats[idx].id), { sortOrder: swap + 1 });
-    await updateDoc(doc(db, COLLECTIONS.categories, cats[swap].id), { sortOrder: idx + 1 });
-    await app.refresh(['categories']);
-    renderCategories(root, { app });
-  });
-  root.querySelectorAll('[data-cdel]').forEach(b => b.onclick = async () => {
-    const c = cats.find(x => x.id === b.dataset.cdel);
-    const used = state.cache.products.filter(p => p.categoryId === c.id || p.categoryName === c.name);
-    if (used.length) {
-      const others = cats.filter(x => x.id !== c.id);
-      if (!others.length) return app.toast('Cannot delete the only category containing products.', 'error');
-      return app.openModal({
-        title: `Cannot Delete "${c.name}" Directly`,
-        body: `<p><strong>${used.length}</strong> product(s) still belong to this category. Reassign them before deleting:</p>
-          <div class="field"><label>Reassign Products To</label><select id="re-cat">${others.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select></div>`,
-        footer: `<button class="btn btn-secondary" id="re-no">Cancel</button><button class="btn btn-danger" id="re-yes">Reassign &amp; Delete</button>`,
-        onMount: (mb, mf) => {
-          mf.querySelector('#re-no').onclick = app.closeModal;
-          mf.querySelector('#re-yes').onclick = async () => {
-            const target = others.find(o => o.id === mb.querySelector('#re-cat').value);
-            try {
-              for (const p of used) await updateDoc(doc(db, COLLECTIONS.products, p.id), { categoryId: target.id, categoryName: target.name, category: target.name });
-              await deleteDoc(doc(db, COLLECTIONS.categories, c.id));
-              await app.log('CATEGORY_DELETED', 'category', c.id, `Deleted after reassigning ${used.length} products to ${target.name}`);
-              await app.refresh(['categories', 'products']);
-              app.closeModal(); app.toast('Products reassigned and category deleted.', 'success');
-              renderCategories(root, { app });
-            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-          };
+    const c = cats[idx];
+    if (!c) return [];
+    const move = async (dir) => {
+      const swap = idx + dir;
+      if (swap < 0 || swap >= cats.length) return;
+      await updateDoc(doc(db, COLLECTIONS.categories, cats[idx].id), { sortOrder: swap + 1 });
+      await updateDoc(doc(db, COLLECTIONS.categories, cats[swap].id), { sortOrder: idx + 1 });
+      await app.refresh(['categories']); renderCategories(root, { app });
+    };
+    return [
+      { label: 'Edit Category', icon: 'edit', onClick: () => openCatModal(c) },
+      { label: 'Move Up', icon: 'arrowUp', disabled: idx === 0, onClick: () => move(-1) },
+      { label: 'Move Down', icon: 'arrowDown', disabled: idx === cats.length - 1, onClick: () => move(1) },
+      { label: c.active !== false ? 'Deactivate' : 'Activate', icon: 'check', onClick: async () => { await updateDoc(doc(db, COLLECTIONS.categories, c.id), { active: !(c.active !== false) }); await app.refresh(['categories']); renderCategories(root, { app }); } },
+      { separator: true },
+      {
+        label: 'Delete Category', icon: 'trash', variant: 'danger',
+        onClick: async () => {
+          const used = state.cache.products.filter(p => p.categoryId === c.id || p.categoryName === c.name);
+          if (used.length) {
+            const others = cats.filter(x => x.id !== c.id);
+            if (!others.length) return app.toast('Cannot delete the only category containing products.', 'error');
+            return app.openModal({
+              title: `Cannot Delete "${c.name}" Directly`,
+              body: `<p><strong>${used.length}</strong> product(s) still belong to this category. Reassign them before deleting:</p>
+                <div class="field"><label>Reassign Products To</label><select id="re-cat">${others.map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select></div>`,
+              footer: `<button class="btn btn-secondary" id="re-no">Cancel</button><button class="btn btn-danger" id="re-yes">Reassign &amp; Delete</button>`,
+              onMount: (mb, mf) => {
+                mf.querySelector('#re-no').onclick = app.closeModal;
+                mf.querySelector('#re-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+                  const target = others.find(o => o.id === mb.querySelector('#re-cat').value);
+                  for (const p of used) await updateDoc(doc(db, COLLECTIONS.products, p.id), { categoryId: target.id, categoryName: target.name, category: target.name });
+                  await deleteDoc(doc(db, COLLECTIONS.categories, c.id));
+                  await app.log('CATEGORY_DELETED', 'category', c.id, `Deleted after reassigning ${used.length} products to ${target.name}`);
+                  await app.refresh(['categories', 'products']);
+                  app.closeModal(); app.toast('Products reassigned and category deleted.', 'success');
+                  renderCategories(root, { app });
+                }, 'Deleting…');
+              }
+            });
+          }
+          const ok = await app.confirmDialog({ title: 'Delete Category', message: `Delete <strong>${esc(c.name)}</strong>?`, confirmText: 'Delete', danger: true });
+          if (!ok) return;
+          await deleteDoc(doc(db, COLLECTIONS.categories, c.id));
+          await app.log('CATEGORY_DELETED', 'category', c.id, c.name);
+          await app.refresh(['categories']); renderCategories(root, { app });
         }
-      });
-    }
-    const ok = await app.confirmDialog({ title: 'Delete Category', message: `Delete <strong>${esc(c.name)}</strong>?`, confirmText: 'Delete', danger: true });
-    if (!ok) return;
-    await deleteDoc(doc(db, COLLECTIONS.categories, c.id));
-    await app.log('CATEGORY_DELETED', 'category', c.id, c.name);
-    await app.refresh(['categories']);
-    renderCategories(root, { app });
+      }
+    ];
   });
 }
 
 // ============================================================================
-// 5. BRAND MANAGEMENT
+// 5. BRAND MANAGEMENT (With Search Bar + Kebab + Draft)
 // ============================================================================
+let brandSearch = '';
+
 export async function renderBrands(root, { app }) {
   const { state } = app;
-  const brands = state.cache.brands;
+  const q = brandSearch.trim().toLowerCase();
+  const brands = state.cache.brands.filter(b => !q || [b.name, b.description].join(' ').toLowerCase().includes(q));
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Brands</h2><p>Manage brand identities, logos, and product counts.</p></div>
+      <div class="view-header-meta"><h2>Brands</h2><p>${brands.length} of ${state.cache.brands.length} brand(s)</p></div>
       <button class="btn btn-primary" id="br-add-btn">${icon('plus', 15)} Add Brand</button>
     </div>
     <div class="panel">
+      <div class="toolbar">
+        <div class="search-field">${icon('search', 14)}<input id="br-search" type="search" placeholder="Search brand name or description…" value="${esc(brandSearch)}" /></div>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Brand</th><th>Description</th><th class="num">Products</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th>Brand</th><th>Description</th><th class="num">Products</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${brands.length ? brands.map(b => {
               const cnt = state.cache.products.filter(p => p.brandId === b.id || p.brandName === b.name).length;
@@ -987,32 +1383,40 @@ export async function renderBrands(root, { app }) {
                 <td class="text-sm text-muted">${esc(b.description || '—')}</td>
                 <td class="num">${cnt}</td>
                 <td><span class="badge ${b.active !== false ? 'badge-success' : 'badge-danger'}">${b.active !== false ? 'Active' : 'Inactive'}</span></td>
-                <td class="text-right">
-                  <button class="icon-btn sm" data-bedit="${esc(b.id)}">${icon('edit', 14)}</button>
-                  <button class="icon-btn sm text-danger" data-bdel="${esc(b.id)}">${icon('trash', 14)}</button>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`brand:${b.id}`)}</td>
               </tr>`;
-            }).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No brands yet</strong><p>Add your house label (e.g. XC MEN) or partner brands.</p></div></td></tr>`}
+            }).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No matching brands</strong><p>Add your house label or adjust your search.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
     </div>
   `;
 
+  root.querySelector('#br-search').oninput = debounce((e) => { brandSearch = e.target.value; renderBrands(root, { app }); }, 200);
+
   const openBrandModal = (b = null) => {
+    const draftKey = b ? `brand:${b.id}` : 'brand:new';
+    let draftCtl = null;
     app.openModal({
       title: b ? `Edit Brand — ${b.name}` : 'Add Brand',
       body: `
+        <div id="br-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="field"><label>Brand Name *</label><input id="br-name" type="text" value="${esc(b?.name || '')}" /></div>
         <div class="field"><label>Logo URL</label><input id="br-logo" type="url" value="${esc(b?.logoUrl || '')}" /></div>
         <div class="field"><label>Description</label><textarea id="br-desc" rows="2">${esc(b?.description || '')}</textarea></div>
-        <div class="field"><label>Sort Order</label><input id="br-ord" type="number" value="${b?.sortOrder ?? brands.length + 1}" /></div>
+        <div class="field"><label>Sort Order</label><input id="br-ord" type="number" value="${b?.sortOrder ?? state.cache.brands.length + 1}" /></div>
         <label class="switch"><input type="checkbox" id="br-act" ${b?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
       `,
-      footer: `<button class="btn btn-secondary" id="br-no">Cancel</button><button class="btn btn-primary" id="br-yes">Save Brand</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="br-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="br-no">Cancel</button><button class="btn btn-primary" id="br-yes">Save Brand</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#br-draft-slot'), saveBtn: mf.querySelector('#br-draft'),
+          getData: () => ({ name: mb.querySelector('#br-name').value, logoUrl: mb.querySelector('#br-logo').value, description: mb.querySelector('#br-desc').value, sortOrder: mb.querySelector('#br-ord').value, active: mb.querySelector('#br-act').checked }),
+          applyData: (d) => { mb.querySelector('#br-name').value = d.name || ''; mb.querySelector('#br-logo').value = d.logoUrl || ''; mb.querySelector('#br-desc').value = d.description || ''; mb.querySelector('#br-ord').value = d.sortOrder ?? 1; mb.querySelector('#br-act').checked = d.active !== false; }
+        });
         mf.querySelector('#br-no').onclick = app.closeModal;
-        mf.querySelector('#br-yes').onclick = async () => {
+        mf.querySelector('#br-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const name = mb.querySelector('#br-name').value.trim();
           if (!name) return app.toast('Brand name required.', 'warning');
           const id = b ? b.id : slugify(name);
@@ -1025,30 +1429,42 @@ export async function renderBrands(root, { app }) {
           try {
             if (b) await updateDoc(doc(db, COLLECTIONS.brands, id), payload);
             else await setDoc(doc(db, COLLECTIONS.brands, id), { ...payload, createdAt: serverTimestamp() });
+            draftCtl?.clear();
             await app.log(b ? 'BRAND_UPDATED' : 'BRAND_CREATED', 'brand', id, name);
             await app.refresh(['brands']);
-            app.closeModal(); renderBrands(root, { app });
+            app.closeModal(); app.toast('Brand saved.', 'success'); renderBrands(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
   root.querySelector('#br-add-btn').onclick = () => openBrandModal(null);
-  root.querySelectorAll('[data-bedit]').forEach(el => el.onclick = () => openBrandModal(brands.find(x => x.id === el.dataset.bedit)));
-  root.querySelectorAll('[data-bdel]').forEach(el => el.onclick = async () => {
-    const b = brands.find(x => x.id === el.dataset.bdel);
-    const used = state.cache.products.filter(p => p.brandId === b.id || p.brandName === b.name).length;
-    if (used) return app.toast(`Cannot delete "${b.name}" — ${used} product(s) still reference it.`, 'error');
-    const ok = await app.confirmDialog({ title: 'Delete Brand', message: `Delete <strong>${esc(b.name)}</strong>?`, confirmText: 'Delete', danger: true });
-    if (!ok) return;
-    await deleteDoc(doc(db, COLLECTIONS.brands, b.id));
-    await app.log('BRAND_DELETED', 'brand', b.id, b.name);
-    await app.refresh(['brands']); renderBrands(root, { app });
+
+  app.bindKebabMenus(root, (key) => {
+    const b = state.cache.brands.find(x => x.id === key.replace('brand:', ''));
+    if (!b) return [];
+    return [
+      { label: 'Edit Brand', icon: 'edit', onClick: () => openBrandModal(b) },
+      { label: b.active !== false ? 'Deactivate' : 'Activate', icon: 'check', onClick: async () => { await updateDoc(doc(db, COLLECTIONS.brands, b.id), { active: !(b.active !== false) }); await app.refresh(['brands']); renderBrands(root, { app }); } },
+      { separator: true },
+      {
+        label: 'Delete Brand', icon: 'trash', variant: 'danger',
+        onClick: async () => {
+          const used = state.cache.products.filter(p => p.brandId === b.id || p.brandName === b.name).length;
+          if (used) return app.toast(`Cannot delete "${b.name}" — ${used} product(s) still reference it.`, 'error');
+          if (!await app.confirmDialog({ title: 'Delete Brand', message: `Delete <strong>${esc(b.name)}</strong>?`, confirmText: 'Delete', danger: true })) return;
+          await deleteDoc(doc(db, COLLECTIONS.brands, b.id));
+          await app.log('BRAND_DELETED', 'brand', b.id, b.name);
+          await app.refresh(['brands']); renderBrands(root, { app });
+        }
+      }
+    ];
   });
 }
 
 // ============================================================================
-// 6. INVENTORY & STOCK MOVEMENT HISTORY
+// 6. INVENTORY & STOCK LOGS (Style-code cards for Stock/Alerts, flat table for Logs)
 // ============================================================================
 let invTab = 'stock';
 let invSearch = '';
@@ -1061,9 +1477,63 @@ export async function renderInventory(root, { app }) {
   const alertRows = filtered.filter(r => r.qty <= r.reorder);
   const logs = state.cache.inventoryLogs.filter(l => !q || [l.productTitle, l.sku, l.reason, l.movementType, l.adminEmail].join(' ').toLowerCase().includes(q));
 
+  const renderGroupedStock = (sourceRows) => {
+    const groups = new Map();
+    sourceRows.forEach(r => {
+      if (!groups.has(r.styleCode)) groups.set(r.styleCode, []);
+      groups.get(r.styleCode).push(r);
+    });
+    const entries = [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    if (!entries.length) {
+      return `<div class="panel"><div class="empty-state"><strong>${invTab === 'alerts' ? 'No low-stock alerts!' : 'No inventory rows'}</strong></div></div>`;
+    }
+    return `<div class="style-card-grid">${entries.map(([code, list]) => {
+      const sorted = sortSkuRowsByColorAndSize(list);
+      const totalUnits = sorted.reduce((s, r) => s + r.qty, 0);
+      const totalVal = sorted.reduce((s, r) => s + r.stockValue, 0);
+      const lowCnt = sorted.filter(r => r.qty <= r.reorder).length;
+      const colours = [...new Map(sorted.map(r => [r.colour, r.colourHex])).entries()];
+      return `
+        <div class="style-group-card">
+          <div class="style-group-head">
+            <div class="style-head-left">
+              <span class="style-code-pill">${esc(code)}</span>
+              <div class="swatch-stack">${colours.map(([cn, hex]) => `<span style="background:${esc(hex)}" title="${esc(cn)}"></span>`).join('')}</div>
+              <span class="text-sm fw-600">${esc(sorted[0]?.category || 'Uncategorized')}</span>
+              ${lowCnt ? `<span class="badge badge-warning">${lowCnt} alert${lowCnt > 1 ? 's' : ''}</span>` : ''}
+            </div>
+            <div class="style-head-stats">
+              <span><strong>${fmtNum(totalUnits)}</strong> unit(s)</span>
+              <span>Value: <strong>${esc(fmtMoney(totalVal))}</strong></span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table compact">
+              <thead><tr><th>Product</th><th>SKU</th><th>Colour</th><th>Size</th><th class="num">Stock</th><th class="num">Reorder</th><th class="num">Cost</th><th class="num">Value</th><th>Updated</th><th class="text-right" style="width:52px"></th></tr></thead>
+              <tbody>
+                ${sorted.map(r => `
+                  <tr>
+                    <td><span class="fw-600 clickable-title" data-iview="${esc(r.productId)}">${esc(r.productTitle)}</span></td>
+                    <td class="mono text-xs">${esc(r.sku)}</td>
+                    <td class="text-sm"><span class="swatch" style="background:${esc(r.colourHex)}"></span>${esc(r.colour)}</td>
+                    <td><span class="size-pill ${r.qty <= 0 ? 'out' : (r.qty <= r.reorder ? 'low' : 'ok')}">${esc(r.size)}</span></td>
+                    <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
+                    <td class="num text-muted">${r.reorder}</td>
+                    <td class="num text-sm">${esc(fmtMoney(r.cost))}</td>
+                    <td class="num fw-600">${esc(fmtMoney(r.stockValue))}</td>
+                    <td class="text-xs text-muted">${esc(fmtDate(r.updatedAt))}</td>
+                    <td class="text-right">${app.renderKebabTrigger(`inv:${r.productId}::${r.size}`)}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }).join('')}</div>`;
+  };
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Inventory &amp; Stock Logs</h2><p>Every stock change is atomic and requires a mandatory reason recorded in <code>inventory_logs</code>.</p></div>
+      <div class="view-header-meta"><h2>Inventory &amp; Stock Logs</h2><p>Stock &amp; alert lists are grouped by style code (XS → 3XL). Every change writes an immutable <code>inventory_logs</code> entry.</p></div>
       <div class="btn-row"><button class="btn btn-secondary" id="inv-export">${icon('download', 15)} Export CSV</button></div>
     </div>
 
@@ -1073,12 +1543,15 @@ export async function renderInventory(root, { app }) {
       <button class="tab-btn ${invTab === 'logs' ? 'active' : ''}" data-itab="logs">Movement History <span class="tab-count">${state.cache.inventoryLogs.length}</span></button>
     </div>
 
-    <div class="panel">
-      <div class="toolbar">
-        <div class="search-field">${icon('search', 14)}<input id="inv-search" type="search" placeholder="Search product, SKU, reason…" value="${esc(invSearch)}" /></div>
+    <div class="panel mb-3">
+      <div class="toolbar" style="border-radius:var(--radius);border-bottom:0">
+        <div class="search-field">${icon('search', 14)}<input id="inv-search" type="search" placeholder="Search product, style code, SKU, reason…" value="${esc(invSearch)}" /></div>
       </div>
-      <div class="table-wrap">
-        ${invTab === 'logs' ? `
+    </div>
+
+    ${invTab === 'logs' ? `
+      <div class="panel">
+        <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>Timestamp</th><th>Type</th><th>Product / SKU</th><th>Size</th><th class="num">Prev</th><th class="num">Change</th><th class="num">New</th><th>Reason / Admin</th></tr></thead>
             <tbody>
@@ -1087,7 +1560,7 @@ export async function renderInventory(root, { app }) {
                   <td class="text-xs">${esc(fmtDate(l.createdAtMs || l.timestamp, true))}</td>
                   <td><span class="badge ${l.change > 0 ? 'badge-success' : 'badge-warning'}">${esc(l.movementType)}</span></td>
                   <td><div class="fw-600 text-sm">${esc(l.productTitle)}</div><div class="mono text-xs text-muted">${esc(l.sku)}</div></td>
-                  <td>${esc(l.size)}</td>
+                  <td><span class="size-pill">${esc(l.size)}</span></td>
                   <td class="num">${l.previousStock}</td>
                   <td class="num fw-600 ${l.change > 0 ? 'text-success' : 'text-danger'}">${l.change > 0 ? '+' : ''}${l.change}</td>
                   <td class="num fw-600">${l.newStock}</td>
@@ -1095,27 +1568,9 @@ export async function renderInventory(root, { app }) {
                 </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No stock movements recorded yet</strong></div></td></tr>`}
             </tbody>
           </table>
-        ` : `
-          <table class="data-table">
-            <thead><tr><th>Product</th><th>SKU</th><th>Colour / Size</th><th class="num">Stock</th><th class="num">Reorder</th><th class="num">Cost</th><th class="num">Stock Value</th><th>Last Updated</th><th class="text-right">Adjust</th></tr></thead>
-            <tbody>
-              ${(invTab === 'alerts' ? alertRows : filtered).slice(0, 150).map(r => `
-                <tr>
-                  <td><div class="fw-600">${esc(r.productTitle)}</div><div class="text-xs text-muted">${esc(r.styleCode)} · ${esc(r.category)}</div></td>
-                  <td class="mono text-xs">${esc(r.sku)}</td>
-                  <td class="text-sm">${esc(r.colour)} / <strong>${esc(r.size)}</strong></td>
-                  <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
-                  <td class="num text-muted">${r.reorder}</td>
-                  <td class="num text-sm">${esc(fmtMoney(r.cost))}</td>
-                  <td class="num fw-600">${esc(fmtMoney(r.stockValue))}</td>
-                  <td class="text-xs text-muted">${esc(fmtDate(r.updatedAt))}</td>
-                  <td class="text-right"><button class="btn btn-sm btn-secondary" data-adj="${esc(r.productId)}::${esc(r.size)}">Adjust</button></td>
-                </tr>`).join('') || `<tr><td colspan="9"><div class="empty-state"><strong>${invTab === 'alerts' ? 'No low-stock alerts!' : 'No inventory rows'}</strong></div></td></tr>`}
-            </tbody>
-          </table>
-        `}
+        </div>
       </div>
-    </div>
+    ` : renderGroupedStock(invTab === 'alerts' ? alertRows : filtered)}
   `;
 
   root.querySelectorAll('[data-itab]').forEach(b => b.onclick = () => { invTab = b.dataset.itab; renderInventory(root, { app }); });
@@ -1124,70 +1579,96 @@ export async function renderInventory(root, { app }) {
     downloadCsv('xcmen-inventory', ['productTitle', 'styleCode', 'sku', 'colour', 'category', 'size', 'qty', 'reorder', 'cost', 'stockValue'], rows);
     app.toast('Inventory exported to CSV.', 'success');
   };
-  root.querySelectorAll('[data-adj]').forEach(btn => {
-    btn.onclick = () => {
-      const [productId, size] = btn.dataset.adj.split('::');
-      const r = rows.find(x => x.productId === productId && x.size === size);
-      app.openModal({
-        title: `Adjust Stock — ${r.productTitle} (${r.colour} / ${size})`,
-        subtitle: `Current stock: ${r.qty} units · SKU: ${r.sku}`,
-        body: `
-          <div class="form-grid">
-            <div class="field"><label>Movement Type</label><select id="ad-type"><option value="MANUAL_IN">Stock IN (+)</option><option value="MANUAL_OUT">Stock OUT (−)</option><option value="STOCK_CORRECTION">Set Exact Count (Correction)</option></select></div>
-            <div class="field"><label>Quantity</label><input id="ad-qty" type="number" min="0" value="1" /></div>
-            <div class="field"><label>Reorder Alert Level</label><input id="ad-reorder" type="number" min="0" value="${r.reorder}" /></div>
-            <div class="field"><label>Related Ref (optional)</label><input id="ad-ref" type="text" placeholder="Invoice / PO / Audit ID" /></div>
-            <div class="field col-span-2"><label>Mandatory Reason *</label><input id="ad-reason" type="text" placeholder="e.g. Received showroom transfer / Physical count correction" /></div>
-          </div>
-        `,
-        footer: `<button class="btn btn-secondary" id="ad-no">Cancel</button><button class="btn btn-primary" id="ad-yes">Commit Adjustment</button>`,
-        onMount: (mb, mf) => {
-          mf.querySelector('#ad-no').onclick = app.closeModal;
-          mf.querySelector('#ad-yes').onclick = async () => {
-            const type = mb.querySelector('#ad-type').value;
-            const qty = Math.max(0, Math.floor(Number(mb.querySelector('#ad-qty').value || 0)));
-            const reorder = Math.max(0, Math.floor(Number(mb.querySelector('#ad-reorder').value || 0)));
-            const reason = mb.querySelector('#ad-reason').value.trim();
-            const relatedRef = mb.querySelector('#ad-ref').value.trim();
-            if (!reason) return app.toast('Reason is mandatory for stock adjustments.', 'warning');
-            try {
-              const res = await adjustProductSizeStock({
-                productId, size,
-                delta: type === 'MANUAL_IN' ? qty : (type === 'MANUAL_OUT' ? -qty : 0),
-                setAbsolute: type === 'STOCK_CORRECTION' ? qty : null,
-                movementType: type, reason, relatedRef, newReorderLevel: reorder,
-                adminProfile: state.admin
-              });
-              await app.log('STOCK_ADJUSTED', 'product', productId, `${size}: ${res.previousStock} → ${res.newStock} (${type}: ${reason})`);
-              await app.refresh(['products', 'inventoryLogs']);
-              app.closeModal(); app.toast(`Stock updated: ${res.previousStock} → ${res.newStock}`, 'success');
-              renderInventory(root, { app });
-            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-          };
-        }
-      });
-    };
+  root.querySelectorAll('[data-iview]').forEach(el => el.onclick = () => openProductDetailsDrawer(el.dataset.iview, app, () => renderInventory(root, { app })));
+
+  const openAdjustModal = (productId, size) => {
+    const r = rows.find(x => x.productId === productId && x.size === size);
+    if (!r) return;
+    const draftKey = `adjust:${productId}:${size}`;
+    let draftCtl = null;
+    app.openModal({
+      title: `Adjust Stock — ${r.productTitle} (${r.colour} / ${size})`,
+      subtitle: `Current stock: ${r.qty} units · SKU: ${r.sku}`,
+      body: `
+        <div id="ad-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
+        <div class="form-grid">
+          <div class="field"><label>Movement Type</label><select id="ad-type"><option value="MANUAL_IN">Stock IN (+)</option><option value="MANUAL_OUT">Stock OUT (−)</option><option value="STOCK_CORRECTION">Set Exact Count (Correction)</option></select></div>
+          <div class="field"><label>Quantity</label><input id="ad-qty" type="number" min="0" value="1" /></div>
+          <div class="field"><label>Reorder Alert Level</label><input id="ad-reorder" type="number" min="0" value="${r.reorder}" /></div>
+          <div class="field"><label>Related Ref (optional)</label><input id="ad-ref" type="text" placeholder="Invoice / PO / Audit ID" /></div>
+          <div class="field col-span-2"><label>Mandatory Reason *</label><input id="ad-reason" type="text" placeholder="e.g. Received showroom transfer / Physical count correction" /></div>
+        </div>
+      `,
+      footer: `<button type="button" class="btn btn-secondary" id="ad-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="ad-no">Cancel</button><button class="btn btn-primary" id="ad-yes">Commit Adjustment</button>`,
+      onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#ad-draft-slot'), saveBtn: mf.querySelector('#ad-draft'),
+          getData: () => ({ type: mb.querySelector('#ad-type').value, qty: mb.querySelector('#ad-qty').value, reorder: mb.querySelector('#ad-reorder').value, ref: mb.querySelector('#ad-ref').value, reason: mb.querySelector('#ad-reason').value }),
+          applyData: (d) => { mb.querySelector('#ad-type').value = d.type || 'MANUAL_IN'; mb.querySelector('#ad-qty').value = d.qty ?? 1; mb.querySelector('#ad-reorder').value = d.reorder ?? r.reorder; mb.querySelector('#ad-ref').value = d.ref || ''; mb.querySelector('#ad-reason').value = d.reason || ''; }
+        });
+        mf.querySelector('#ad-no').onclick = app.closeModal;
+        mf.querySelector('#ad-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const type = mb.querySelector('#ad-type').value;
+          const qty = Math.max(0, Math.floor(Number(mb.querySelector('#ad-qty').value || 0)));
+          const reorder = Math.max(0, Math.floor(Number(mb.querySelector('#ad-reorder').value || 0)));
+          const reason = mb.querySelector('#ad-reason').value.trim();
+          const relatedRef = mb.querySelector('#ad-ref').value.trim();
+          if (!reason) return app.toast('Reason is mandatory for stock adjustments.', 'warning');
+          try {
+            const res = await adjustProductSizeStock({
+              productId, size,
+              delta: type === 'MANUAL_IN' ? qty : (type === 'MANUAL_OUT' ? -qty : 0),
+              setAbsolute: type === 'STOCK_CORRECTION' ? qty : null,
+              movementType: type, reason, relatedRef, newReorderLevel: reorder,
+              adminProfile: state.admin
+            });
+            draftCtl?.clear();
+            await app.log('STOCK_ADJUSTED', 'product', productId, `${size}: ${res.previousStock} → ${res.newStock} (${type}: ${reason})`);
+            await app.refresh(['products', 'inventoryLogs']);
+            app.closeModal(); app.toast(`Stock updated: ${res.previousStock} → ${res.newStock}`, 'success');
+            renderInventory(root, { app });
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Committing…');
+      },
+      onClose: () => draftCtl?.destroy()
+    });
+  };
+
+  app.bindKebabMenus(root, (key) => {
+    const [productId, size] = key.replace('inv:', '').split('::');
+    return [
+      { label: `Adjust Stock (${size})`, icon: 'edit', onClick: () => openAdjustModal(productId, size) },
+      { label: 'View Product Details', icon: 'eye', onClick: () => openProductDetailsDrawer(productId, app, () => renderInventory(root, { app })) }
+    ];
   });
 }
 
 // ============================================================================
-// 7. SUPPLIERS
+// 7. SUPPLIERS (With Search Bar + Kebab + Draft)
 // ============================================================================
+let supSearch = '';
+
 export async function renderSuppliers(root, { app }) {
   const { state } = app;
-  const list = state.cache.suppliers;
+  const q = supSearch.trim().toLowerCase();
+  const list = state.cache.suppliers.filter(s => !q || [s.name, s.contactPerson, s.phone, s.whatsapp, s.email, s.notes].join(' ').toLowerCase().includes(q));
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Suppliers</h2><p>Manage garment vendors, contacts &amp; purchase order history.</p></div>
+      <div class="view-header-meta"><h2>Suppliers</h2><p>${list.length} of ${state.cache.suppliers.length} vendor(s)</p></div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="sup-export">${icon('download', 15)} Export CSV</button>
         <button class="btn btn-primary" id="sup-add">${icon('plus', 15)} Add Supplier</button>
       </div>
     </div>
     <div class="panel">
+      <div class="toolbar">
+        <div class="search-field">${icon('search', 14)}<input id="sup-search" type="search" placeholder="Search supplier, contact, phone, email…" value="${esc(supSearch)}" /></div>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Supplier</th><th>Contact Person</th><th>Phone / WhatsApp</th><th>Email</th><th>PO Count</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th>Supplier</th><th>Contact Person</th><th>Phone / WhatsApp</th><th>Email</th><th>PO Count</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${list.length ? list.map(s => {
               const pos = state.cache.purchaseOrders.filter(po => po.supplierId === s.id).length;
@@ -1198,22 +1679,25 @@ export async function renderSuppliers(root, { app }) {
                 <td class="text-sm">${esc(s.email || '—')}</td>
                 <td>${pos}</td>
                 <td><span class="badge ${s.active !== false ? 'badge-success' : 'badge-danger'}">${s.active !== false ? 'Active' : 'Inactive'}</span></td>
-                <td class="text-right">
-                  <button class="icon-btn sm" data-sedit="${esc(s.id)}">${icon('edit', 14)}</button>
-                  <button class="icon-btn sm text-danger" data-sdel="${esc(s.id)}">${icon('trash', 14)}</button>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`sup:${s.id}`)}</td>
               </tr>`;
-            }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No suppliers yet</strong></div></td></tr>`}
+            }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No matching suppliers</strong></div></td></tr>`}
           </tbody>
         </table>
       </div>
     </div>
   `;
 
+  root.querySelector('#sup-search').oninput = debounce((e) => { supSearch = e.target.value; renderSuppliers(root, { app }); }, 200);
+
   const openSupModal = (s = null) => {
+    const draftKey = s ? `supplier:${s.id}` : 'supplier:new';
+    let draftCtl = null;
     app.openModal({
       title: s ? `Edit Supplier — ${s.name}` : 'Add Supplier',
       body: `
+        <div id="sp-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="form-grid">
           <div class="field col-span-2"><label>Supplier Name *</label><input id="sp-name" type="text" value="${esc(s?.name || '')}" /></div>
           <div class="field"><label>Contact Person</label><input id="sp-contact" type="text" value="${esc(s?.contactPerson || '')}" /></div>
@@ -1225,10 +1709,15 @@ export async function renderSuppliers(root, { app }) {
         </div>
         <label class="switch"><input type="checkbox" id="sp-act" ${s?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
       `,
-      footer: `<button class="btn btn-secondary" id="sp-no">Cancel</button><button class="btn btn-primary" id="sp-yes">Save Supplier</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="sp-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="sp-no">Cancel</button><button class="btn btn-primary" id="sp-yes">Save Supplier</button>`,
       onMount: (mb, mf) => {
+        draftCtl = app.attachFormDraft(mb, {
+          key: draftKey, bannerHost: mb.querySelector('#sp-draft-slot'), saveBtn: mf.querySelector('#sp-draft'),
+          getData: () => ({ name: mb.querySelector('#sp-name').value, contactPerson: mb.querySelector('#sp-contact').value, phone: mb.querySelector('#sp-phone').value, whatsapp: mb.querySelector('#sp-wa').value, email: mb.querySelector('#sp-email').value, address: mb.querySelector('#sp-addr').value, notes: mb.querySelector('#sp-notes').value, active: mb.querySelector('#sp-act').checked }),
+          applyData: (d) => { mb.querySelector('#sp-name').value = d.name || ''; mb.querySelector('#sp-contact').value = d.contactPerson || ''; mb.querySelector('#sp-phone').value = d.phone || ''; mb.querySelector('#sp-wa').value = d.whatsapp || ''; mb.querySelector('#sp-email').value = d.email || ''; mb.querySelector('#sp-addr').value = d.address || ''; mb.querySelector('#sp-notes').value = d.notes || ''; mb.querySelector('#sp-act').checked = d.active !== false; }
+        });
         mf.querySelector('#sp-no').onclick = app.closeModal;
-        mf.querySelector('#sp-yes').onclick = async () => {
+        mf.querySelector('#sp-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const name = mb.querySelector('#sp-name').value.trim();
           if (!name) return app.toast('Supplier name required.', 'warning');
           const payload = {
@@ -1241,47 +1730,79 @@ export async function renderSuppliers(root, { app }) {
           try {
             if (s) await updateDoc(doc(db, COLLECTIONS.suppliers, s.id), payload);
             else await addDoc(collection(db, COLLECTIONS.suppliers), { ...payload, createdAt: serverTimestamp() });
+            draftCtl?.clear();
             await app.log(s ? 'SUPPLIER_UPDATED' : 'SUPPLIER_CREATED', 'supplier', s?.id || name, name);
             await app.refresh(['suppliers']);
-            app.closeModal(); renderSuppliers(root, { app });
+            app.closeModal(); app.toast('Supplier saved.', 'success'); renderSuppliers(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Saving…');
+      },
+      onClose: () => draftCtl?.destroy()
     });
   };
   root.querySelector('#sup-add').onclick = () => openSupModal(null);
-  root.querySelectorAll('[data-sedit]').forEach(el => el.onclick = () => openSupModal(list.find(x => x.id === el.dataset.sedit)));
-  root.querySelectorAll('[data-sdel]').forEach(el => el.onclick = async () => {
-    const s = list.find(x => x.id === el.dataset.sdel);
-    const hasPo = state.cache.purchaseOrders.some(po => po.supplierId === s.id);
-    if (hasPo) return app.toast('Cannot delete supplier linked to purchase orders.', 'error');
-    if (await app.confirmDialog({ title: 'Delete Supplier', message: `Delete <strong>${esc(s.name)}</strong>?`, confirmText: 'Delete', danger: true })) {
-      await deleteDoc(doc(db, COLLECTIONS.suppliers, s.id));
-      await app.refresh(['suppliers']); renderSuppliers(root, { app });
-    }
-  });
   root.querySelector('#sup-export').onclick = () => downloadCsv('xcmen-suppliers', ['id', 'name', 'contactPerson', 'phone', 'whatsapp', 'email', 'address'], list);
+
+  app.bindKebabMenus(root, (key) => {
+    const s = state.cache.suppliers.find(x => x.id === key.replace('sup:', ''));
+    if (!s) return [];
+    const myPos = state.cache.purchaseOrders.filter(po => po.supplierId === s.id);
+    const wa = whatsappLink(s.whatsapp || s.phone, `Hi ${s.contactPerson || s.name}, reaching out from ${app.storeName()}.`);
+    return [
+      { label: `Purchase History (${myPos.length})`, icon: 'clipboard', onClick: () => app.openDrawer({
+        title: s.name, subtitle: s.contactPerson || s.phone || s.email || '',
+        body: `
+          <div class="kv-grid mb-4"><div><span>Phone</span>${esc(s.phone || '—')}</div><div><span>WhatsApp</span>${esc(s.whatsapp || '—')}</div><div><span>Email</span>${esc(s.email || '—')}</div><div><span>Address</span>${esc(s.address || '—')}</div></div>
+          <h3 style="margin:0 0 8px;font-size:13.5px">Purchase Orders (${myPos.length})</h3>
+          ${myPos.length ? `<div class="panel"><table class="data-table compact"><tbody>${myPos.map(po => `<tr><td class="mono fw-600">${esc(po.poNumber)}</td><td>${esc(fmtDate(po.orderDate || po.createdAt))}</td><td><span class="badge ${badgeClassForStatus(po.status)}">${esc(po.status)}</span></td><td class="num">${esc(app.fmtMoney(po.totalCost || 0))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-muted">No purchase orders linked yet.</p>`}
+        `
+      }) },
+      { label: 'Edit Supplier', icon: 'edit', onClick: () => openSupModal(s) },
+      ...(wa ? [{ label: 'WhatsApp Supplier', icon: 'message', href: wa }] : []),
+      { separator: true },
+      {
+        label: 'Delete Supplier', icon: 'trash', variant: 'danger',
+        onClick: async () => {
+          if (myPos.length) return app.toast('Cannot delete supplier linked to purchase orders.', 'error');
+          if (await app.confirmDialog({ title: 'Delete Supplier', message: `Delete <strong>${esc(s.name)}</strong>?`, confirmText: 'Delete', danger: true })) {
+            await deleteDoc(doc(db, COLLECTIONS.suppliers, s.id));
+            await app.refresh(['suppliers']); renderSuppliers(root, { app });
+          }
+        }
+      }
+    ];
+  });
 }
 
 // ============================================================================
-// 8. PURCHASE ORDERS (Stock ONLY increases on Receive!)
+// 8. PURCHASE ORDERS (Search Bar + Searchable Product Picker + Kebab + Draft)
 // ============================================================================
+let poSearch = '';
+
 export async function renderPurchaseOrders(root, { app }) {
   const { state, fmtMoney } = app;
-  const pos = state.cache.purchaseOrders;
+  const q = poSearch.trim().toLowerCase();
+  const pos = state.cache.purchaseOrders.filter(po => {
+    if (!q) return true;
+    const itemText = (po.items || []).map(i => `${i.productTitle} ${i.colour} ${i.size}`).join(' ');
+    return [po.poNumber, po.supplierName, po.status, po.notes, itemText].join(' ').toLowerCase().includes(q);
+  });
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Purchase Orders</h2><p>Inventory increases strictly when stock is marked received — generating <code>PURCHASE_IN</code> logs.</p></div>
+      <div class="view-header-meta"><h2>Purchase Orders</h2><p>${pos.length} of ${state.cache.purchaseOrders.length} PO(s) · Inventory increases strictly on goods receipt.</p></div>
       <div class="btn-row">
         <button class="btn btn-secondary" id="po-export">${icon('download', 15)} Export CSV</button>
         <button class="btn btn-primary" id="po-add">${icon('plus', 15)} New Purchase Order</button>
       </div>
     </div>
     <div class="panel">
+      <div class="toolbar">
+        <div class="search-field">${icon('search', 14)}<input id="po-search" type="search" placeholder="Search PO #, supplier, status, product…" value="${esc(poSearch)}" /></div>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>PO #</th><th>Supplier</th><th>Date</th><th>Expected</th><th class="num">Units</th><th class="num">Total</th><th>Status</th><th class="text-right">Actions</th></tr></thead>
+          <thead><tr><th>PO #</th><th>Supplier</th><th>Date</th><th>Expected</th><th class="num">Units</th><th class="num">Total</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${pos.length ? pos.map(po => {
               const totalOrd = (po.items || []).reduce((s, i) => s + Number(i.orderedQty || 0), 0);
@@ -1294,31 +1815,102 @@ export async function renderPurchaseOrders(root, { app }) {
                 <td class="num">${totalRec} / ${totalOrd}</td>
                 <td class="num fw-600">${esc(fmtMoney(po.totalCost || 0))}</td>
                 <td><span class="badge ${badgeClassForStatus(po.status)}">${esc(po.status || 'Draft')}</span></td>
-                <td class="text-right">
-                  <div class="btn-row" style="justify-content:flex-end;gap:4px">
-                    ${!['Received','Cancelled'].includes(po.status) ? `<button class="btn btn-sm btn-success" data-porec="${esc(po.id)}">Receive</button>` : ''}
-                    <button class="btn btn-sm btn-secondary" data-poprint="${esc(po.id)}">${icon('printer', 13)}</button>
-                  </div>
-                </td>
+                <td class="text-right">${app.renderKebabTrigger(`po:${po.id}`)}</td>
               </tr>`;
-            }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No purchase orders yet</strong></div></td></tr>`}
+            }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No matching purchase orders</strong></div></td></tr>`}
           </tbody>
         </table>
       </div>
     </div>
   `;
 
+  root.querySelector('#po-search').oninput = debounce((e) => { poSearch = e.target.value; renderPurchaseOrders(root, { app }); }, 200);
   root.querySelector('#po-export').onclick = () => downloadCsv('xcmen-purchase-orders', ['poNumber', 'supplierName', 'orderDate', 'expectedDeliveryDate', 'totalCost', 'status'], pos);
-  root.querySelectorAll('[data-poprint]').forEach(b => b.onclick = () => app.printDocument('Purchase Order', pos.find(x => x.id === b.dataset.poprint)));
+
+  const openReceiveModal = (po) => {
+    app.openModal({
+      title: `Receive Stock — ${po.poNumber}`,
+      subtitle: 'Enter units physically received today. Only received quantities are added to inventory.',
+      size: 'lg',
+      body: `
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th>Product</th><th>Size</th><th class="num">Ordered</th><th class="num">Already Rec.</th><th class="num">Receive Now</th></tr></thead>
+            <tbody>
+              ${(po.items || []).map((it, i) => {
+                const rem = Math.max(0, Number(it.orderedQty || 0) - Number(it.receivedQty || 0));
+                return `<tr>
+                  <td>${esc(it.productTitle)} (${esc(it.colour)})</td>
+                  <td><span class="size-pill">${esc(it.size)}</span></td>
+                  <td class="num">${it.orderedQty}</td>
+                  <td class="num">${it.receivedQty || 0}</td>
+                  <td class="num" style="width:110px"><input type="number" data-rec="${i}" min="0" max="${rem}" value="${rem}" style="height:32px" /></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+        <label class="checkbox-label mt-3"><input type="checkbox" id="rec-update-cost" /><span>Update product private cost price to PO unit cost</span></label>
+      `,
+      footer: `<button class="btn btn-secondary" id="rc-no">Cancel</button><button class="btn btn-success" id="rc-yes">Receive &amp; Log Stock IN</button>`,
+      onMount: (mb, mf) => {
+        mf.querySelector('#rc-no').onclick = app.closeModal;
+        mf.querySelector('#rc-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+          const updCost = mb.querySelector('#rec-update-cost').checked;
+          try {
+            const nextItems = [...(po.items || [])];
+            let anyReceived = false;
+            for (let i = 0; i < nextItems.length; i++) {
+              const qty = Math.max(0, Math.floor(Number(mb.querySelector(`[data-rec="${i}"]`).value || 0)));
+              if (qty <= 0) continue;
+              anyReceived = true;
+              const it = nextItems[i];
+              await adjustProductSizeStock({
+                productId: it.productId, size: it.size, delta: qty,
+                movementType: 'PURCHASE_IN', reason: `Received from ${po.poNumber} (${po.supplierName})`,
+                relatedRef: po.poNumber, adminProfile: state.admin,
+                markPurchased: true, updateCostPrice: updCost ? Number(it.unitCost) : null
+              });
+              nextItems[i] = { ...it, receivedQty: Number(it.receivedQty || 0) + qty };
+            }
+            if (!anyReceived) return app.toast('Enter at least 1 unit to receive.', 'warning');
+            const allDone = nextItems.every(it => Number(it.receivedQty || 0) >= Number(it.orderedQty || 0));
+            const status = allDone ? 'Received' : 'Partially Received';
+            await updateDoc(doc(db, COLLECTIONS.purchaseOrders, po.id), { items: nextItems, status, updatedAt: serverTimestamp() });
+            await app.log('PO_RECEIVED', 'purchase_order', po.id, `${po.poNumber} marked ${status}`);
+            await app.refresh(['purchaseOrders', 'products', 'productPrivate', 'inventoryLogs']);
+            app.closeModal(); app.toast(`Stock received! PO status: ${status}`, 'success');
+            renderPurchaseOrders(root, { app });
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, 'Receiving…');
+      }
+    });
+  };
+
+  app.bindKebabMenus(root, (key) => {
+    const po = state.cache.purchaseOrders.find(x => x.id === key.replace('po:', ''));
+    if (!po) return [];
+    return [
+      ...(!['Received', 'Cancelled'].includes(po.status) ? [{ label: 'Receive Stock', icon: 'check', variant: 'success', onClick: () => openReceiveModal(po) }] : []),
+      { label: 'Print Purchase Order', icon: 'printer', onClick: () => app.printDocument('Purchase Order', po) }
+    ];
+  });
 
   root.querySelector('#po-add').onclick = () => {
     if (!state.cache.suppliers.length) return app.toast('Create a supplier first.', 'warning');
     if (!state.cache.products.length) return app.toast('Create a product first.', 'warning');
-    const items = [{ productId: state.cache.products[0].id, size: Object.keys(state.cache.products[0].sizeStock || { M: 0 })[0] || 'M', orderedQty: 10, unitCost: app.getCostPrice(state.cache.products[0].id) || 0 }];
+    const firstProd = state.cache.products[0];
+    const firstSz = sortSizes(Object.keys(firstProd.sizeStock || { M: 0 }))[0] || 'M';
+    let items = [{ productId: firstProd.id, size: firstSz, orderedQty: 10, unitCost: app.getCostPrice(firstProd.id) || 0 }];
+    let pickers = [];
+    let draftCtl = null;
+
     app.openModal({
       title: 'Create Purchase Order',
-      size: 'lg',
+      size: 'xl',
       body: `
+        <div id="po-draft-slot"></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="form-grid">
           <div class="field"><label>Supplier *</label><select id="po-sup">${state.cache.suppliers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select></div>
           <div class="field"><label>Status</label><select id="po-status"><option>Draft</option><option selected>Ordered</option></select></div>
@@ -1326,35 +1918,76 @@ export async function renderPurchaseOrders(root, { app }) {
           <div class="field"><label>Expected Delivery</label><input id="po-eta" type="date" /></div>
         </div>
         <div class="panel mb-3">
-          <div class="panel-header"><h3>Line Items</h3><button type="button" class="btn btn-sm btn-secondary" id="po-add-line">${icon('plus', 13)} Add Line</button></div>
+          <div class="panel-header"><h3>Line Items (Searchable Product List)</h3><button type="button" class="btn btn-sm btn-secondary" id="po-add-line">${icon('plus', 13)} Add Line</button></div>
           <div class="panel-body" id="po-lines"></div>
         </div>
         <div class="field"><label>Notes</label><textarea id="po-notes" rows="2"></textarea></div>
       `,
-      footer: `<button class="btn btn-secondary" id="po-no">Cancel</button><button class="btn btn-primary" id="po-yes">Create PO</button>`,
+      footer: `<button type="button" class="btn btn-secondary" id="po-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="po-no">Cancel</button><button class="btn btn-primary" id="po-yes">Create PO</button>`,
       onMount: (mb, mf) => {
+        const destroyPickers = () => { pickers.forEach(p => p?.destroy()); pickers = []; };
+        const renderTotal = () => {
+          const el = mb.querySelector('#po-total-line');
+          if (el) el.textContent = `Total: ${fmtMoney(items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0))}`;
+        };
         const renderLines = () => {
+          destroyPickers();
           const box = mb.querySelector('#po-lines');
           box.innerHTML = items.map((it, i) => `
-            <div style="display:grid;grid-template-columns:2fr 70px 80px 95px auto;gap:8px;margin-bottom:8px;align-items:center">
-              <select data-pl="${i}:productId">${state.cache.products.map(p => `<option value="${esc(p.id)}" ${p.id === it.productId ? 'selected' : ''}>${esc(p.title)} (${esc(p.colour || 'Std')})</option>`).join('')}</select>
-              <input type="text" data-pl="${i}:size" value="${esc(it.size)}" placeholder="Size" />
+            <div style="display:grid;grid-template-columns:2.4fr 84px 80px 96px auto;gap:8px;margin-bottom:8px;align-items:center">
+              <div id="po-pk-${i}"></div>
+              <input type="text" data-pl="${i}:size" value="${esc(it.size)}" placeholder="Size" class="mono" />
               <input type="number" data-pl="${i}:orderedQty" value="${it.orderedQty}" min="1" placeholder="Qty" />
               <input type="number" data-pl="${i}:unitCost" value="${it.unitCost}" min="0" step="0.01" placeholder="Cost" />
               <button type="button" class="icon-btn sm text-danger" data-pldel="${i}">×</button>
-            </div>`).join('') + `<div class="text-right fw-700 mt-2">Total: ${esc(fmtMoney(items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0)))}</div>`;
+            </div>`).join('') + `<div id="po-total-line" class="text-right fw-700 mt-2">Total: ${esc(fmtMoney(items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0)))}</div>`;
+
+          items.forEach((it, i) => {
+            const pk = app.mountProductPicker(box.querySelector(`#po-pk-${i}`), {
+              products: state.cache.products,
+              selectedId: it.productId,
+              placeholder: 'Search product…',
+              onSelect: (p) => {
+                if (!p) return;
+                items[i].productId = p.id;
+                items[i].size = sortSizes(Object.keys(p.sizeStock || { M: 0 }))[0] || 'M';
+                items[i].unitCost = app.getCostPrice(p.id) || items[i].unitCost || 0;
+                renderLines();
+                draftCtl?.saveNow();
+              }
+            });
+            pickers.push(pk);
+          });
           box.querySelectorAll('[data-pl]').forEach(el => {
             el.oninput = el.onchange = () => {
               const [idx, k] = el.dataset.pl.split(':');
               items[Number(idx)][k] = (k === 'orderedQty' || k === 'unitCost') ? Number(el.value || 0) : el.value;
+              renderTotal();
             };
           });
-          box.querySelectorAll('[data-pldel]').forEach(el => el.onclick = () => { items.splice(Number(el.dataset.pldel), 1); renderLines(); });
+          box.querySelectorAll('[data-pldel]').forEach(el => el.onclick = () => { items.splice(Number(el.dataset.pldel), 1); renderLines(); draftCtl?.saveNow(); });
         };
         renderLines();
-        mb.querySelector('#po-add-line').onclick = () => { items.push({ productId: state.cache.products[0].id, size: 'M', orderedQty: 5, unitCost: 0 }); renderLines(); };
+
+        draftCtl = app.attachFormDraft(mb, {
+          key: 'po:new', bannerHost: mb.querySelector('#po-draft-slot'), saveBtn: mf.querySelector('#po-draft'),
+          getData: () => ({ supplierId: mb.querySelector('#po-sup').value, status: mb.querySelector('#po-status').value, orderDate: mb.querySelector('#po-date').value, eta: mb.querySelector('#po-eta').value, notes: mb.querySelector('#po-notes').value, items }),
+          applyData: (d) => {
+            if (d.supplierId) mb.querySelector('#po-sup').value = d.supplierId;
+            if (d.status) mb.querySelector('#po-status').value = d.status;
+            if (d.orderDate) mb.querySelector('#po-date').value = d.orderDate;
+            if (d.eta) mb.querySelector('#po-eta').value = d.eta;
+            mb.querySelector('#po-notes').value = d.notes || '';
+            if (Array.isArray(d.items) && d.items.length) { items = d.items.map(x => ({ ...x })); renderLines(); }
+          }
+        });
+
+        mb.querySelector('#po-add-line').onclick = () => {
+          items.push({ productId: firstProd.id, size: firstSz, orderedQty: 5, unitCost: app.getCostPrice(firstProd.id) || 0 });
+          renderLines();
+        };
         mf.querySelector('#po-no').onclick = app.closeModal;
-        mf.querySelector('#po-yes').onclick = async () => {
+        mf.querySelector('#po-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const supId = mb.querySelector('#po-sup').value;
           const sup = state.cache.suppliers.find(s => s.id === supId);
           const clean = items.filter(i => i.productId && i.orderedQty > 0).map(i => {
@@ -1371,78 +2004,17 @@ export async function renderPurchaseOrders(root, { app }) {
               status: mb.querySelector('#po-status').value, notes: mb.querySelector('#po-notes').value.trim(),
               items: clean, totalCost, createdAt: serverTimestamp(), createdAtMs: Date.now(), updatedAt: serverTimestamp()
             });
+            draftCtl?.clear();
             await app.log('PO_CREATED', 'purchase_order', ref.id, `${poNumber} for ${sup?.name} (${fmtMoney(totalCost)})`);
             await app.refresh(['purchaseOrders']);
             app.closeModal(); app.toast(`Purchase order ${poNumber} created.`, 'success');
             renderPurchaseOrders(root, { app });
           } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-        };
-      }
+        }, 'Creating PO…');
+      },
+      onClose: () => { pickers.forEach(p => p?.destroy()); draftCtl?.destroy(); }
     });
   };
-
-  root.querySelectorAll('[data-porec]').forEach(btn => {
-    btn.onclick = () => {
-      const po = pos.find(x => x.id === btn.dataset.porec);
-      app.openModal({
-        title: `Receive Stock — ${po.poNumber}`,
-        subtitle: 'Enter units physically received today. Only received quantities are added to inventory.',
-        size: 'lg',
-        body: `
-          <div class="table-wrap">
-            <table class="data-table compact">
-              <thead><tr><th>Product</th><th>Size</th><th class="num">Ordered</th><th class="num">Already Rec.</th><th class="num">Receive Now</th></tr></thead>
-              <tbody>
-                ${(po.items || []).map((it, i) => {
-                  const rem = Math.max(0, Number(it.orderedQty || 0) - Number(it.receivedQty || 0));
-                  return `<tr>
-                    <td>${esc(it.productTitle)} (${esc(it.colour)})</td>
-                    <td>${esc(it.size)}</td>
-                    <td class="num">${it.orderedQty}</td>
-                    <td class="num">${it.receivedQty || 0}</td>
-                    <td class="num" style="width:110px"><input type="number" data-rec="${i}" min="0" max="${rem}" value="${rem}" style="height:32px" /></td>
-                  </tr>`;
-                }).join('')}
-              </tbody>
-            </table>
-          </div>
-          <label class="checkbox-label mt-3"><input type="checkbox" id="rec-update-cost" /><span>Update product private cost price to PO unit cost</span></label>
-        `,
-        footer: `<button class="btn btn-secondary" id="rc-no">Cancel</button><button class="btn btn-success" id="rc-yes">Receive &amp; Log Stock IN</button>`,
-        onMount: (mb, mf) => {
-          mf.querySelector('#rc-no').onclick = app.closeModal;
-          mf.querySelector('#rc-yes').onclick = async () => {
-            const updCost = mb.querySelector('#rec-update-cost').checked;
-            try {
-              const nextItems = [...(po.items || [])];
-              let anyReceived = false;
-              for (let i = 0; i < nextItems.length; i++) {
-                const qty = Math.max(0, Math.floor(Number(mb.querySelector(`[data-rec="${i}"]`).value || 0)));
-                if (qty <= 0) continue;
-                anyReceived = true;
-                const it = nextItems[i];
-                await adjustProductSizeStock({
-                  productId: it.productId, size: it.size, delta: qty,
-                  movementType: 'PURCHASE_IN', reason: `Received from ${po.poNumber} (${po.supplierName})`,
-                  relatedRef: po.poNumber, adminProfile: state.admin,
-                  markPurchased: true, updateCostPrice: updCost ? Number(it.unitCost) : null
-                });
-                nextItems[i] = { ...it, receivedQty: Number(it.receivedQty || 0) + qty };
-              }
-              if (!anyReceived) return app.toast('Enter at least 1 unit to receive.', 'warning');
-              const allDone = nextItems.every(it => Number(it.receivedQty || 0) >= Number(it.orderedQty || 0));
-              const status = allDone ? 'Received' : 'Partially Received';
-              await updateDoc(doc(db, COLLECTIONS.purchaseOrders, po.id), { items: nextItems, status, updatedAt: serverTimestamp() });
-              await app.log('PO_RECEIVED', 'purchase_order', po.id, `${po.poNumber} marked ${status}`);
-              await app.refresh(['purchaseOrders', 'products', 'productPrivate', 'inventoryLogs']);
-              app.closeModal(); app.toast(`Stock received! PO status: ${status}`, 'success');
-              renderPurchaseOrders(root, { app });
-            } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-          };
-        }
-      });
-    };
-  });
 }
 
 // ============================================================================
@@ -1456,7 +2028,7 @@ export async function renderBulkIo(root, { app }) {
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Bulk Import &amp; Export</h2><p>Validated product CSV import (never silently imports invalid rows) and full dataset exports.</p></div>
+      <div class="view-header-meta"><h2>Bulk Import &amp; Export</h2><p>Validated product CSV import (SKUs auto-generated as <code>{STYLECODE}{COLOR}{SIZE}</code>) and full dataset exports.</p></div>
     </div>
 
     <div class="grid-2">
@@ -1465,7 +2037,7 @@ export async function renderBulkIo(root, { app }) {
         <div class="panel-body">
           <div id="bio-drop" class="dropzone">
             <strong>Click to upload or drag &amp; drop CSV</strong>
-            <p class="text-xs text-muted mt-1">Format: <code>sizesAndStock</code> like <code>S:10|M:15|L:8</code>, <code>images</code> separated by <code>|</code></p>
+            <p class="text-xs text-muted mt-1">Format: <code>sizesAndStock</code> like <code>XS:5|S:10|M:15|L:8|XL:6</code>, <code>images</code> separated by <code>|</code></p>
             <input id="bio-file" type="file" accept=".csv,text/csv" class="hidden" />
           </div>
           <div id="bio-preview" class="mt-4"></div>
@@ -1497,9 +2069,9 @@ export async function renderBulkIo(root, { app }) {
 
   root.querySelector('#bio-tpl').onclick = () => {
     downloadCsv('xcmen-product-import-template', TEMPLATE_HEADERS, [{
-      title: 'Classic Oxford Shirt – Navy', styleCode: 'XC101', colour: 'Navy', colourHex: '#1e3a5f',
+      title: 'Classic Oxford Shirt – Navy', styleCode: 'XC101', colour: 'Navy', colourHex: '#1b2a4a',
       category: 'Shirts', brand: 'XC MEN', price: 1499, costPrice: 620, sizeSystem: 'Alpha',
-      sizesAndStock: 'S:10|M:20|L:15|XL:8', skus: '', description: 'Breathable 100% cotton oxford shirt.',
+      sizesAndStock: 'XS:4|S:10|M:20|L:15|XL:8|XXL:5|3XL:2', skus: '', description: 'Breathable 100% cotton oxford shirt.',
       images: 'https://example.com/navy-1.jpg|https://example.com/navy-2.jpg', active: 'true', featured: 'true',
       fabric: '100% Cotton', fit: 'Regular'
     }]);
@@ -1577,6 +2149,7 @@ export async function renderBulkIo(root, { app }) {
         categoryId: cat?.id || '', categoryName: cat?.name || '', category: cat?.name || '',
         brandId: brand?.id || '', brandName: brand?.name || '', brand: brand?.name || '',
         price, sizeSystem: r.sizeSystem || 'Alpha', sizeStock, sizeSkus, sizeBarcodes, reorderLevels,
+        skuPrefix: `${styleCode}${colour.toUpperCase().replace(/[^A-Z0-9]/g, '')}`,
         totalStock: Object.values(sizeStock).reduce((s, n) => s + n, 0),
         inStock: Object.values(sizeStock).reduce((s, n) => s + n, 0) > 0,
         description: r.description || '', images,
@@ -1610,7 +2183,7 @@ export async function renderBulkIo(root, { app }) {
     box.querySelector('#bio-err-dl')?.addEventListener('click', () => {
       downloadCsv('xcmen-import-errors', ['row', 'title', 'styleCode', 'errors'], preview.filter(p => !p.valid).map(p => ({ row: p.row, title: p.raw.title, styleCode: p.raw.styleCode, errors: p.errors.join('; ') })));
     });
-    box.querySelector('#bio-commit')?.addEventListener('click', async () => {
+    box.querySelector('#bio-commit')?.addEventListener('click', (e) => app.withBtnLoading(e.currentTarget, async () => {
       let okCount = 0;
       for (const item of preview.filter(p => p.valid)) {
         const ref = doc(collection(db, COLLECTIONS.products));
@@ -1622,7 +2195,7 @@ export async function renderBulkIo(root, { app }) {
       await app.refresh(['products', 'productPrivate']);
       app.toast(`Imported ${okCount} product(s). Skipped ${failCount} invalid row(s).`, okCount ? 'success' : 'warning', 5000);
       renderBulkIo(root, { app });
-    });
+    }, 'Importing…'));
   };
 
   const drop = root.querySelector('#bio-drop');
