@@ -128,7 +128,10 @@ export const DEFAULT_STORE_SETTINGS = {
   upiAccountName: 'XC MEN',
   freeShippingThreshold: 1499,
   flatShippingFee: 99,
-  shippingPolicySummary: 'Dispatched within 24–48 business hours. Estimated delivery 3–7 days.',
+  outsideKeralaShippingFee: 199,
+  homeState: 'Kerala',
+  returnWindowDays: 7,
+  shippingPolicySummary: '₹99 inside Kerala, ₹199 outside Kerala. Dispatched within 24–48 business hours. Estimated delivery 3–7 days.',
   deliveryInfo: 'Pan-India delivery available on serviceable PIN codes.',
   taxRate: 5,
   taxInclusive: true,
@@ -148,7 +151,7 @@ export const DEFAULT_STORE_SETTINGS = {
   }
 };
 
-// Granular Permission Definitions & Role Presets
+// Granular Permission Definitions & Role Presets (Owner & Manager only)
 export const ALL_PERMISSIONS = [
   { key: 'dashboard', label: 'Dashboard & KPIs' },
   { key: 'catalog', label: 'Products, Colourways, Categories, Brands & SKUs' },
@@ -173,11 +176,7 @@ export const ALL_PERMISSIONS = [
 
 export const ROLE_PRESETS = {
   owner: ['*'],
-  manager: ALL_PERMISSIONS.map(p => p.key).filter(k => k !== 'manage_admins'),
-  catalog: ['dashboard', 'catalog', 'inventory', 'reports'],
-  orders: ['dashboard', 'orders', 'payments', 'shipping', 'returns', 'customers', 'support', 'reports'],
-  marketing: ['dashboard', 'marketing', 'homepage', 'policies', 'reviews', 'notifications', 'reports'],
-  support: ['dashboard', 'orders', 'returns', 'customers', 'support', 'reviews']
+  manager: ALL_PERMISSIONS.map(p => p.key).filter(k => k !== 'manage_admins')
 };
 
 export function hasPermission(adminProfile, perm) {

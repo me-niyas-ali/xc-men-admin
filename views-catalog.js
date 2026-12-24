@@ -515,7 +515,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
             <input id="pm-img-url" type="url" placeholder="https://... image URL" />
             <button type="button" class="btn btn-secondary" id="pm-img-add">${icon('plus', 14)} Add</button>
           </div>
-          <div id="pm-img-list" class="image-list-editor"></div>
+          <div id="pm-img-list"></div>
         </div>
       </div>
 
@@ -533,7 +533,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
         </div>
         <div class="panel-body">
           <div class="text-xs text-muted mb-2">SKU format: <code>{STYLECODE}{COLOR}{SIZE}</code> (e.g. <code>XC101NAVYL</code>) · Barcode defaults to SKU</div>
-          <div id="pm-size-list" class="size-grid"></div>
+          <div id="pm-size-list"></div>
         </div>
       </div>
 
@@ -585,16 +585,23 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
       const renderImgs = () => {
         const list = mb.querySelector('#pm-img-list');
         if (!images.length) { list.innerHTML = `<p class="text-xs text-muted" style="margin:0">No images added yet (max 5).</p>`; return; }
-        list.innerHTML = images.map((url, i) => `
-          <div class="image-row ${i === 0 ? 'is-main' : ''}">
-            <img class="thumb sq" src="${esc(safeUrl(url))}" alt="Preview ${i + 1}" onerror="this.style.opacity=0.25" />
-            <div style="min-width:0"><div class="text-xs fw-600">${i === 0 ? 'Main Image' : `Image ${i + 1}`}</div><div class="text-xs truncate text-muted mono">${esc(url)}</div></div>
-            <div class="btn-row" style="gap:2px">
-              ${i > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-imain="${i}">Set Main</button><button type="button" class="icon-btn sm" data-iup="${i}">↑</button>` : ''}
-              ${i < images.length - 1 ? `<button type="button" class="icon-btn sm" data-idn="${i}">↓</button>` : ''}
-              <button type="button" class="icon-btn sm text-danger" data-idel="${i}">×</button>
-            </div>
-          </div>`).join('');
+        list.innerHTML = `<div class="table-wrap panel" style="margin:0"><table class="data-table compact form-table">
+          <thead><tr><th style="width:62px">Image</th><th>Role &amp; URL</th><th class="text-right" style="width:170px">Order / Actions</th></tr></thead>
+          <tbody>
+          ${images.map((url, i) => `
+            <tr>
+              <td><img class="thumb sq" src="${esc(safeUrl(url))}" alt="Preview ${i + 1}" onerror="this.style.opacity=0.25" /></td>
+              <td style="min-width:0;max-width:280px"><div class="text-xs fw-600">${i === 0 ? '<span class="badge badge-success" style="font-size:10px">Main Image</span>' : `Image ${i + 1}`}</div><div class="text-xs truncate text-muted mono">${esc(url)}</div></td>
+              <td class="text-right">
+                <div class="btn-row" style="justify-content:flex-end;gap:3px">
+                  ${i > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-imain="${i}">Set Main</button><button type="button" class="icon-btn sm" data-iup="${i}" title="Move up">↑</button>` : ''}
+                  ${i < images.length - 1 ? `<button type="button" class="icon-btn sm" data-idn="${i}" title="Move down">↓</button>` : ''}
+                  <button type="button" class="icon-btn sm text-danger" data-idel="${i}" title="Remove">×</button>
+                </div>
+              </td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>`;
         list.querySelectorAll('[data-imain]').forEach(b => b.onclick = () => { const i = Number(b.dataset.imain); const [m] = images.splice(i, 1); images.unshift(m); renderImgs(); draftCtl?.saveNow(); });
         list.querySelectorAll('[data-iup]').forEach(b => b.onclick = () => { const i = Number(b.dataset.iup); [images[i - 1], images[i]] = [images[i], images[i - 1]]; renderImgs(); draftCtl?.saveNow(); });
         list.querySelectorAll('[data-idn]').forEach(b => b.onclick = () => { const i = Number(b.dataset.idn); [images[i + 1], images[i]] = [images[i], images[i + 1]]; renderImgs(); draftCtl?.saveNow(); });
@@ -612,15 +619,24 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
 
       const renderSizes = () => {
         const list = mb.querySelector('#pm-size-list');
-        list.innerHTML = sizeRows.map((r, i) => `
-          <div class="size-row">
-            <input type="text" data-sf="${i}:size" value="${esc(r.size)}" placeholder="Size" class="mono fw-600" />
-            <input type="text" data-sf="${i}:sku" value="${esc(r.sku)}" placeholder="SKU" class="mono" />
-            <input type="number" data-sf="${i}:stock" value="${r.stock}" min="0" title="Stock Qty" />
-            <input type="number" data-sf="${i}:reorder" value="${r.reorder}" min="0" title="Reorder Level" />
-            <input type="text" data-sf="${i}:barcode" value="${esc(r.barcode)}" placeholder="Barcode" class="mono" />
-            <button type="button" class="icon-btn sm text-danger" data-sdel="${i}" title="Remove">×</button>
-          </div>`).join('');
+        if (!sizeRows.length) {
+          list.innerHTML = `<p class="text-xs text-muted" style="margin:0">No sizes added yet. Choose a size system or click <strong>+ Size</strong>.</p>`;
+          return;
+        }
+        list.innerHTML = `<div class="table-wrap panel" style="margin:0"><table class="data-table compact form-table">
+          <thead><tr><th style="width:92px">Size</th><th>SKU</th><th class="num" style="width:90px">Stock Qty</th><th class="num" style="width:105px">Reorder Lvl</th><th>Barcode</th><th style="width:44px"></th></tr></thead>
+          <tbody>
+          ${sizeRows.map((r, i) => `
+            <tr>
+              <td><input type="text" data-sf="${i}:size" value="${esc(r.size)}" placeholder="Size" class="mono fw-600" /></td>
+              <td><input type="text" data-sf="${i}:sku" value="${esc(r.sku)}" placeholder="SKU" class="mono" /></td>
+              <td><input type="number" data-sf="${i}:stock" value="${r.stock}" min="0" title="Stock Qty" style="text-align:right" /></td>
+              <td><input type="number" data-sf="${i}:reorder" value="${r.reorder}" min="0" title="Reorder Level" style="text-align:right" /></td>
+              <td><input type="text" data-sf="${i}:barcode" value="${esc(r.barcode)}" placeholder="Barcode" class="mono" /></td>
+              <td class="text-right"><button type="button" class="icon-btn sm text-danger" data-sdel="${i}" title="Remove">×</button></td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>`;
         list.querySelectorAll('[data-sf]').forEach(el => {
           el.oninput = () => {
             const [idx, field] = el.dataset.sf.split(':');
@@ -1928,19 +1944,27 @@ export async function renderPurchaseOrders(root, { app }) {
         const destroyPickers = () => { pickers.forEach(p => p?.destroy()); pickers = []; };
         const renderTotal = () => {
           const el = mb.querySelector('#po-total-line');
-          if (el) el.textContent = `Total: ${fmtMoney(items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0))}`;
+          if (el) el.textContent = fmtMoney(items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0));
         };
         const renderLines = () => {
           destroyPickers();
           const box = mb.querySelector('#po-lines');
-          box.innerHTML = items.map((it, i) => `
-            <div style="display:grid;grid-template-columns:2.4fr 84px 80px 96px auto;gap:8px;margin-bottom:8px;align-items:center">
-              <div id="po-pk-${i}"></div>
-              <input type="text" data-pl="${i}:size" value="${esc(it.size)}" placeholder="Size" class="mono" />
-              <input type="number" data-pl="${i}:orderedQty" value="${it.orderedQty}" min="1" placeholder="Qty" />
-              <input type="number" data-pl="${i}:unitCost" value="${it.unitCost}" min="0" step="0.01" placeholder="Cost" />
-              <button type="button" class="icon-btn sm text-danger" data-pldel="${i}">×</button>
-            </div>`).join('') + `<div id="po-total-line" class="text-right fw-700 mt-2">Total: ${esc(fmtMoney(items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0)))}</div>`;
+          const totalCost = items.reduce((s, it) => s + Number(it.orderedQty || 0) * Number(it.unitCost || 0), 0);
+          box.innerHTML = `<div class="table-wrap"><table class="data-table compact form-table">
+            <thead><tr><th style="min-width:220px">Product</th><th style="width:86px">Size</th><th class="num" style="width:84px">Qty</th><th class="num" style="width:104px">Unit Cost</th><th class="num" style="width:104px">Line Total</th><th style="width:42px"></th></tr></thead>
+            <tbody>
+            ${items.map((it, i) => `
+              <tr>
+                <td><div id="po-pk-${i}"></div></td>
+                <td><input type="text" data-pl="${i}:size" value="${esc(it.size)}" placeholder="Size" class="mono" /></td>
+                <td><input type="number" data-pl="${i}:orderedQty" value="${it.orderedQty}" min="1" placeholder="Qty" style="text-align:right" /></td>
+                <td><input type="number" data-pl="${i}:unitCost" value="${it.unitCost}" min="0" step="0.01" placeholder="Cost" style="text-align:right" /></td>
+                <td class="num fw-600" data-plt="${i}">${esc(fmtMoney(Number(it.orderedQty || 0) * Number(it.unitCost || 0)))}</td>
+                <td class="text-right"><button type="button" class="icon-btn sm text-danger" data-pldel="${i}" title="Remove">×</button></td>
+              </tr>`).join('')}
+            </tbody>
+            <tfoot><tr><td colspan="4" class="text-right fw-700">Total Purchase Cost</td><td class="num fw-700" id="po-total-line">${esc(fmtMoney(totalCost))}</td><td></td></tr></tfoot>
+          </table></div>`;
 
           items.forEach((it, i) => {
             const pk = app.mountProductPicker(box.querySelector(`#po-pk-${i}`), {
@@ -1961,7 +1985,10 @@ export async function renderPurchaseOrders(root, { app }) {
           box.querySelectorAll('[data-pl]').forEach(el => {
             el.oninput = el.onchange = () => {
               const [idx, k] = el.dataset.pl.split(':');
-              items[Number(idx)][k] = (k === 'orderedQty' || k === 'unitCost') ? Number(el.value || 0) : el.value;
+              const n = Number(idx);
+              items[n][k] = (k === 'orderedQty' || k === 'unitCost') ? Number(el.value || 0) : el.value;
+              const lt = box.querySelector(`[data-plt="${n}"]`);
+              if (lt) lt.textContent = fmtMoney(Number(items[n].orderedQty || 0) * Number(items[n].unitCost || 0));
               renderTotal();
             };
           });

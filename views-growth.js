@@ -9,7 +9,8 @@ import {
 } from './firebase.js';
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
-  renderTemplate, whatsappLink, downloadCsv, debounce, safeUrl, computeDateRange
+  renderTemplate, whatsappLink, downloadCsv, debounce, safeUrl, computeDateRange,
+  PRESET_POLICIES
 } from './utils.js';
 
 // ============================================================================
@@ -143,6 +144,12 @@ export async function renderMarketing(root, { app }) {
     };
   }
   const m = state.cache.marketing;
+  const products = state.cache.products || [];
+  const labelForCodeOrId = (token) => {
+    const t = String(token || '').trim();
+    const p = products.find(x => x.id === t || (x.styleCode && x.styleCode.toUpperCase() === t.toUpperCase()));
+    return p ? `${p.title}${p.styleCode ? ` (${p.styleCode})` : ''}` : t;
+  };
   const saveMkt = (msg, btn = null) => app.withBtnLoading(btn, async () => {
     try {
       await setDoc(doc(db, COLLECTIONS.settings, 'marketing'), { ...m, updatedAt: serverTimestamp() });
@@ -166,24 +173,48 @@ export async function renderMarketing(root, { app }) {
   const body = root.querySelector('#mkt-body');
 
   if (mktTab === 'flash') {
+    let selectedCodes = [];
     body.innerHTML = `
       <div class="form-grid-3">
         <div class="field"><label>Campaign Name</label><input id="fs-name" placeholder="Weekend Drop" /></div>
         <div class="field"><label>Discount (%)</label><input id="fs-disc" type="number" min="1" max="90" value="20" /></div>
         <div class="field"><label>End Date</label><input id="fs-end" type="date" /></div>
       </div>
-      <div class="field"><label>Eligible Product Style Codes (comma separated, blank = all)</label><input id="fs-codes" placeholder="XC101, XC204" /></div>
+      <div class="field">
+        <label>Select Eligible Products (Searchable — leave empty for all products)</label>
+        <div id="fs-prod-picker"></div>
+        <div id="fs-chips" class="prod-chip-list"></div>
+      </div>
       <button class="btn btn-primary btn-sm mb-4" id="fs-add">${icon('plus', 14)} Add Flash Sale</button>
-      <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Campaign</th><th>Discount</th><th>Ends</th><th>Styles</th><th>Status</th><th></th></tr></thead><tbody>
-        ${(m.flashSales || []).map((f, i) => `<tr><td><strong>${esc(f.name)}</strong></td><td>${f.discount}%</td><td>${esc(f.endDate || '—')}</td><td class="mono text-xs">${esc((f.styleCodes || []).join(', ') || 'All')}</td><td><span class="badge ${f.active ? 'badge-success' : 'badge-danger'}">${f.active ? 'Active' : 'Paused'}</span></td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-fsdel="${i}">Remove</button></td></tr>`).join('') || `<tr><td colspan="6" class="text-muted text-center" style="padding:18px">No flash sales configured.</td></tr>`}
+      <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Campaign</th><th class="num">Discount</th><th>Ends</th><th>Products / Styles</th><th>Status</th><th class="text-right">Action</th></tr></thead><tbody>
+        ${(m.flashSales || []).map((f, i) => `<tr><td><strong>${esc(f.name)}</strong></td><td class="num">${f.discount}%</td><td>${esc(f.endDate || '—')}</td><td class="text-xs">${esc((f.styleCodes || []).map(labelForCodeOrId).join(', ') || 'All products')}</td><td><span class="badge ${f.active ? 'badge-success' : 'badge-danger'}">${f.active ? 'Active' : 'Paused'}</span></td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-fsdel="${i}">Remove</button></td></tr>`).join('') || `<tr><td colspan="6" class="text-muted text-center" style="padding:18px">No flash sales configured.</td></tr>`}
       </tbody></table></div>`;
+
+    const renderChips = () => {
+      const box = body.querySelector('#fs-chips');
+      box.innerHTML = selectedCodes.map((code, idx) => `
+        <span class="prod-chip-item">${esc(labelForCodeOrId(code))}<button type="button" data-fsc-del="${idx}" title="Remove">×</button></span>`).join('');
+      box.querySelectorAll('[data-fsc-del]').forEach(b => b.onclick = () => { selectedCodes.splice(Number(b.dataset.fscDel), 1); renderChips(); });
+    };
+    const pk = app.mountProductPicker(body.querySelector('#fs-prod-picker'), {
+      products,
+      placeholder: 'Search products to add to flash sale…',
+      onSelect: (p) => {
+        if (!p) return;
+        const code = (p.styleCode || p.id).toUpperCase();
+        if (!selectedCodes.includes(code)) { selectedCodes.push(code); renderChips(); }
+        pk?.setValue('');
+      }
+    });
+    renderChips();
+
     body.querySelector('#fs-add').onclick = (e) => {
       const name = body.querySelector('#fs-name').value.trim();
       if (!name) return app.toast('Campaign name required.', 'warning');
       m.flashSales = [...(m.flashSales || []), {
         name, discount: Number(body.querySelector('#fs-disc').value || 10),
         startDate: toInputDate(new Date()), endDate: body.querySelector('#fs-end').value,
-        styleCodes: body.querySelector('#fs-codes').value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean), active: true
+        styleCodes: [...selectedCodes], active: true
       }];
       saveMkt(`Added flash sale: ${name}`, e.currentTarget);
     };
@@ -199,8 +230,13 @@ export async function renderMarketing(root, { app }) {
             <div class="field"><label>Discount Value</label><input id="bn-val" type="number" min="1" value="15" /></div>
             <div class="field"><label>Type</label><select id="bn-type"><option value="percentage">%</option><option value="flat">Flat ${esc(app.currency())}</option></select></div>
           </div>
-          <button class="btn btn-primary btn-sm mb-3" id="bn-add">Add Bundle</button>
-          ${(m.bundles || []).map((x, i) => `<div class="alert alert-neutral" style="display:flex;justify-content:space-between"><span><strong>${esc(x.title)}</strong> (Buy ${x.minQty}+ → ${x.discountValue}${x.discountType === 'percentage' ? '%' : app.currency()})</span><button class="link-btn text-danger" data-bndel="${i}">Remove</button></div>`).join('')}
+          <button class="btn btn-primary btn-sm mb-3" id="bn-add">${icon('plus', 14)} Add Bundle</button>
+          <div class="table-wrap panel"><table class="data-table compact">
+            <thead><tr><th>Offer</th><th class="num">Min Qty</th><th class="num">Discount</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${(m.bundles || []).length ? m.bundles.map((x, i) => `<tr><td><strong>${esc(x.title)}</strong></td><td class="num">${x.minQty}+</td><td class="num">${x.discountType === 'percentage' ? `${x.discountValue}%` : esc(app.fmtMoney(x.discountValue))}</td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-bndel="${i}">Remove</button></td></tr>`).join('') : `<tr><td colspan="4" class="text-center text-muted" style="padding:14px">No bundle offers yet.</td></tr>`}
+            </tbody>
+          </table></div>
         </div>
         <div>
           <h3 style="margin:0 0 10px;font-size:14px">Buy X Get Y</h3>
@@ -209,8 +245,13 @@ export async function renderMarketing(root, { app }) {
             <div class="field"><label>Buy X Qty</label><input id="bx-x" type="number" min="1" value="2" /></div>
             <div class="field"><label>Get Y Free</label><input id="bx-y" type="number" min="1" value="1" /></div>
           </div>
-          <button class="btn btn-primary btn-sm mb-3" id="bx-add">Add BXGY Rule</button>
-          ${(m.bxgy || []).map((x, i) => `<div class="alert alert-neutral" style="display:flex;justify-content:space-between"><span><strong>${esc(x.title)}</strong> (Buy ${x.buyQty} Get ${x.getQty})</span><button class="link-btn text-danger" data-bxdel="${i}">Remove</button></div>`).join('')}
+          <button class="btn btn-primary btn-sm mb-3" id="bx-add">${icon('plus', 14)} Add BXGY Rule</button>
+          <div class="table-wrap panel"><table class="data-table compact">
+            <thead><tr><th>Rule</th><th class="num">Buy X</th><th class="num">Get Y</th><th class="text-right">Action</th></tr></thead>
+            <tbody>
+              ${(m.bxgy || []).length ? m.bxgy.map((x, i) => `<tr><td><strong>${esc(x.title)}</strong></td><td class="num">${x.buyQty}</td><td class="num">${x.getQty}</td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-bxdel="${i}">Remove</button></td></tr>`).join('') : `<tr><td colspan="4" class="text-center text-muted" style="padding:14px">No BXGY rules yet.</td></tr>`}
+            </tbody>
+          </table></div>
         </div>
       </div>`;
     body.querySelector('#bn-add').onclick = (e) => {
@@ -227,13 +268,47 @@ export async function renderMarketing(root, { app }) {
     body.querySelectorAll('[data-bxdel]').forEach(b => b.onclick = (e) => { m.bxgy.splice(Number(b.dataset.bxdel), 1); saveMkt('BXGY removed', e.currentTarget); });
   } else if (mktTab === 'collections') {
     const colKeys = [['newArrivals','New Arrivals'],['bestsellers','Bestsellers'],['trending','Trending'],['sale','Sale'],['featured','Featured'],['limitedStock','Limited Stock']];
-    body.innerHTML = colKeys.map(([k, lbl]) => `
-      <div class="field"><label>${lbl} — Style Codes or Product IDs (comma separated)</label>
-      <input data-col="${k}" value="${esc((m.collections?.[k] || []).join(', '))}" placeholder="XC101, XC102" /></div>`).join('')
-      + `<button class="btn btn-primary" id="col-save">Save Collections</button>`;
+    const draftCols = Object.fromEntries(colKeys.map(([k]) => [k, [...(m.collections?.[k] || [])]]));
+    body.innerHTML = `
+      <div class="table-wrap panel mb-3"><table class="data-table compact form-table">
+        <thead><tr><th style="width:160px">Collection</th><th style="min-width:260px">Add Product (Search)</th><th>Assigned Products</th></tr></thead>
+        <tbody>
+          ${colKeys.map(([k, lbl]) => `<tr>
+            <td><strong>${lbl}</strong></td>
+            <td><div id="col-pk-${k}"></div></td>
+            <td><div id="col-ch-${k}" class="prod-chip-list" style="margin:0"></div></td>
+          </tr>`).join('')}
+        </tbody>
+      </table></div>
+      <button class="btn btn-primary" id="col-save">Save Collections</button>`;
+
+    colKeys.forEach(([k]) => {
+      const renderColChips = () => {
+        const box = body.querySelector(`#col-ch-${k}`);
+        if (!draftCols[k].length) { box.innerHTML = `<span class="text-xs text-muted">None assigned</span>`; return; }
+        box.innerHTML = draftCols[k].map((val, i) => `
+          <span class="prod-chip-item">${esc(labelForCodeOrId(val))}<button type="button" data-cdel="${k}:${i}" title="Remove">×</button></span>`).join('');
+        box.querySelectorAll('[data-cdel]').forEach(b => b.onclick = () => {
+          const [ck, idx] = b.dataset.cdel.split(':');
+          draftCols[ck].splice(Number(idx), 1);
+          renderColChips();
+        });
+      };
+      renderColChips();
+      const pk = app.mountProductPicker(body.querySelector(`#col-pk-${k}`), {
+        products,
+        placeholder: 'Search & add product…',
+        onSelect: (p) => {
+          if (!p) return;
+          const token = p.styleCode ? p.styleCode.toUpperCase() : p.id;
+          if (!draftCols[k].includes(token)) { draftCols[k].push(token); renderColChips(); }
+          pk?.setValue('');
+        }
+      });
+    });
+
     body.querySelector('#col-save').onclick = (e) => {
-      m.collections = {};
-      body.querySelectorAll('[data-col]').forEach(inp => { m.collections[inp.dataset.col] = inp.value.split(',').map(x => x.trim()).filter(Boolean); });
+      m.collections = draftCols;
       saveMkt('Curated collections updated', e.currentTarget);
     };
   } else {
@@ -267,11 +342,11 @@ export async function renderMarketing(root, { app }) {
 // 3. HOMEPAGE CMS EDITOR (`settings/homepage`)
 // ============================================================================
 export async function renderHomepage(root, { app }) {
-  const { state } = app;
+  const { state, fmtMoney } = app;
   if (!state.cache.homepage) {
     const snap = await getDoc(doc(db, COLLECTIONS.settings, 'homepage'));
     state.cache.homepage = snap.exists() ? snap.data() : {
-      announcements: [{ text: 'Free shipping on orders above ₹1,499', active: true }],
+      announcements: [{ text: 'Free shipping on orders above ₹1,499.00', active: true }],
       announcementDurationSec: 4,
       hero: { eyebrow: 'NEW SEASON', headline: 'Essentials Built For Everyday', subheadline: 'Refined menswear crafted for comfort and durability.', imageUrl: '', ctaText: 'Shop Collection', ctaUrl: '#catalog', active: true },
       banners: [],
@@ -288,14 +363,30 @@ export async function renderHomepage(root, { app }) {
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta"><h2>Homepage Editor</h2><p>Controls <code>settings/homepage</code> — storefront reflects changes immediately without redeployment.</p></div>
-      <button class="btn btn-primary" id="hp-save">Save &amp; Publish Homepage</button>
+      <div class="btn-row">
+        <span class="draft-status-pill hidden" data-draft-indicator></span>
+        <button type="button" class="btn btn-secondary" id="hp-draft">${icon('save', 14)} Save Draft</button>
+        <button class="btn btn-primary" id="hp-save">Save &amp; Publish Homepage</button>
+      </div>
+    </div>
+    <div id="hp-draft-slot"></div>
+
+    <!-- Live Storefront Preview -->
+    <div class="panel mb-3">
+      <div class="panel-header">
+        <h3>${icon('eye', 15)} Live Storefront Preview</h3>
+        <span class="text-xs text-muted">Updates automatically as you edit every element below</span>
+      </div>
+      <div class="panel-body">
+        <div id="hp-live-preview" class="hp-preview-frame"></div>
+      </div>
     </div>
 
     <div class="panel mb-3">
       <div class="panel-header"><h3>Announcement Bar</h3><button class="btn btn-sm btn-secondary" id="hp-add-ann">${icon('plus', 13)} Message</button></div>
       <div class="panel-body">
         <div class="field" style="max-width:220px"><label>Rotation Duration (seconds)</label><input id="hp-ann-dur" type="number" min="2" value="${hp.announcementDurationSec ?? 4}" /></div>
-        <div id="hp-ann-list" style="display:grid;gap:8px"></div>
+        <div id="hp-ann-list"></div>
       </div>
     </div>
 
@@ -315,41 +406,145 @@ export async function renderHomepage(root, { app }) {
 
     <div class="panel mb-3">
       <div class="panel-header"><h3>Promotional Banners</h3><button class="btn btn-sm btn-secondary" id="hp-add-ban">${icon('plus', 13)} Add Banner</button></div>
-      <div class="panel-body"><div id="hp-ban-list" style="display:grid;gap:12px"></div></div>
+      <div class="panel-body"><div id="hp-ban-list"></div></div>
     </div>
 
     <div class="grid-2">
       <div class="panel">
         <div class="panel-header"><h3>Featured Categories</h3></div>
-        <div class="panel-body" style="display:grid;gap:8px">
-          ${state.cache.categories.map(c => `<label class="checkbox-label"><input type="checkbox" data-fcat="${esc(c.id)}" ${(hp.featuredCategoryIds || []).includes(c.id) ? 'checked' : ''} /><span>${esc(c.name)}</span></label>`).join('') || '<p class="text-muted text-sm">Add categories first.</p>'}
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th style="width:44px">Show</th><th>Category</th><th class="text-right">Status</th></tr></thead>
+            <tbody>
+              ${state.cache.categories.length ? state.cache.categories.map(c => `<tr>
+                <td><input type="checkbox" data-fcat="${esc(c.id)}" ${(hp.featuredCategoryIds || []).includes(c.id) ? 'checked' : ''} /></td>
+                <td><strong>${esc(c.name)}</strong></td>
+                <td class="text-right"><span class="badge ${c.active !== false ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span></td>
+              </tr>`).join('') : `<tr><td colspan="3" class="text-muted text-center" style="padding:14px">Add categories first.</td></tr>`}
+            </tbody>
+          </table>
         </div>
       </div>
       <div class="panel">
         <div class="panel-header"><h3>Product Sections</h3></div>
-        <div class="panel-body">
-          ${[['trending','Trending'],['newArrivals','New Arrivals'],['bestsellers','Bestsellers']].map(([k, lbl]) => `
-            <div style="display:grid;grid-template-columns:1fr 74px auto;gap:8px;align-items:end;margin-bottom:10px">
-              <div class="field mb-0"><label>${lbl} Heading</label><input data-sec-h="${k}" value="${esc(hp.sections?.[k]?.heading || lbl)}" /></div>
-              <div class="field mb-0"><label>Limit</label><input data-sec-l="${k}" type="number" min="2" max="24" value="${hp.sections?.[k]?.limit ?? 8}" /></div>
-              <label class="checkbox-label" style="padding-bottom:9px"><input type="checkbox" data-sec-v="${k}" ${hp.sections?.[k]?.visible !== false ? 'checked' : ''} /><span>Show</span></label>
-            </div>`).join('')}
+        <div class="table-wrap">
+          <table class="data-table compact form-table">
+            <thead><tr><th>Section</th><th>Heading</th><th class="num" style="width:76px">Limit</th><th style="width:62px">Show</th></tr></thead>
+            <tbody>
+              ${[['trending','Trending'],['newArrivals','New Arrivals'],['bestsellers','Bestsellers']].map(([k, lbl]) => `<tr>
+                <td><strong>${lbl}</strong></td>
+                <td><input data-sec-h="${k}" value="${esc(hp.sections?.[k]?.heading || lbl)}" /></td>
+                <td><input data-sec-l="${k}" type="number" min="2" max="24" value="${hp.sections?.[k]?.limit ?? 8}" style="text-align:right" /></td>
+                <td class="text-center"><input type="checkbox" data-sec-v="${k}" ${hp.sections?.[k]?.visible !== false ? 'checked' : ''} /></td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
   `;
 
+  const renderPreview = () => {
+    const pv = root.querySelector('#hp-live-preview');
+    if (!pv) return;
+    const activeAnns = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim());
+    const heroActive = root.querySelector('#hp-hero-act').checked;
+    const eye = root.querySelector('#hp-h-eye').value.trim();
+    const head = root.querySelector('#hp-h-head').value.trim() || 'Headline Preview';
+    const sub = root.querySelector('#hp-h-sub').value.trim();
+    const hImg = safeUrl(root.querySelector('#hp-h-img').value.trim());
+    const ctaT = root.querySelector('#hp-h-ctat').value.trim();
+    const activeBans = (hp.banners || []).filter(b => b.active !== false);
+    const featCatIds = [...root.querySelectorAll('[data-fcat]:checked')].map(el => el.dataset.fcat);
+    const featCats = state.cache.categories.filter(c => featCatIds.includes(c.id));
+    const sampleProds = (state.cache.products || []).filter(p => p.active !== false);
+
+    const sectionsHtml = [['trending', 'Trending'], ['newArrivals', 'New Arrivals'], ['bestsellers', 'Bestsellers']].map(([k, lbl]) => {
+      const visible = root.querySelector(`[data-sec-v="${k}"]`).checked;
+      if (!visible) return '';
+      const heading = root.querySelector(`[data-sec-h="${k}"]`).value.trim() || lbl;
+      const limit = Number(root.querySelector(`[data-sec-l="${k}"]`).value || 8);
+      const cards = sampleProds.slice(0, Math.min(4, limit));
+      return `<div class="hp-prev-section">
+        <div class="hp-prev-sec-head"><strong>${esc(heading)}</strong><span>Showing up to ${limit} product(s)</span></div>
+        <div class="hp-prev-prod-grid">
+          ${cards.length ? cards.map(p => {
+            const img = safeUrl(p.images?.[0] || '');
+            return `<div class="hp-prev-prod-card">
+              <div class="hp-prev-prod-img" style="${img ? `background-image:url('${esc(img)}')` : ''}"></div>
+              <div class="hp-prev-prod-meta"><div class="fw-600 truncate">${esc(p.title)}</div><div class="text-muted tabular">${esc(fmtMoney(p.price || 0))}</div></div>
+            </div>`;
+          }).join('') : [1, 2, 3, 4].map(n => `<div class="hp-prev-prod-card"><div class="hp-prev-prod-img"></div><div class="hp-prev-prod-meta"><div class="text-muted">Sample Item ${n}</div></div></div>`).join('')}
+        </div>
+      </div>`;
+    }).join('');
+
+    pv.innerHTML = `
+      <div class="hp-prev-chrome">
+        <span class="hp-prev-dots"><span></span><span></span><span></span></span>
+        <span>${esc(app.storeName())} — Storefront Preview</span>
+        <span>${activeAnns.length} ann · ${activeBans.length} banner(s) · ${featCats.length} cat(s)</span>
+      </div>
+      ${activeAnns.length ? `<div class="hp-prev-ann">${esc(activeAnns[0].text)}${activeAnns.length > 1 ? ` <span style="opacity:0.65;font-weight:400">(+${activeAnns.length - 1} rotating every ${esc(root.querySelector('#hp-ann-dur').value || 4)}s)</span>` : ''}</div>` : `<div class="hp-prev-ann" style="background:#ecece6;color:#777">Announcement bar hidden (no active messages)</div>`}
+      <div class="hp-prev-nav">
+        <span class="hp-prev-brand">${esc(app.storeName())}</span>
+        <div class="hp-prev-links"><span>Shop</span><span>New</span><span>Categories</span><span>Track</span></div>
+      </div>
+      ${heroActive ? `
+        <div class="hp-prev-hero" style="${hImg ? `background-image:url('${esc(hImg)}')` : ''}">
+          <div class="hp-prev-hero-scrim"></div>
+          <div class="hp-prev-hero-content">
+            ${eye ? `<div class="hp-prev-eye">${esc(eye)}</div>` : ''}
+            <h4>${esc(head)}</h4>
+            ${sub ? `<p>${esc(sub)}</p>` : ''}
+            ${ctaT ? `<span class="hp-prev-cta">${esc(ctaT)}</span>` : ''}
+          </div>
+        </div>` : `<div class="hp-prev-section text-center text-muted text-xs">Hero section is turned OFF</div>`}
+      ${activeBans.length ? `
+        <div class="hp-prev-section">
+          <div class="hp-prev-sec-head"><strong>Promotional Banners</strong><span>${activeBans.length} active</span></div>
+          <div class="hp-prev-banners">
+            ${activeBans.map(b => {
+              const bImg = safeUrl(b.imageUrl || '');
+              return `<div class="hp-prev-ban" style="${bImg ? `background-image:url('${esc(bImg)}')` : ''}">
+                <strong style="font-size:13.5px">${esc(b.heading || 'Banner Heading')}</strong>
+                ${b.description ? `<span style="font-size:11px;opacity:0.9">${esc(b.description)}</span>` : ''}
+                ${b.ctaText ? `<span style="font-size:10.5px;text-decoration:underline;margin-top:4px">${esc(b.ctaText)} →</span>` : ''}
+              </div>`;
+            }).join('')}
+          </div>
+        </div>` : ''}
+      ${featCats.length ? `
+        <div class="hp-prev-section">
+          <div class="hp-prev-sec-head"><strong>Shop by Category</strong><span>${featCats.length} featured</span></div>
+          <div class="hp-prev-cats">${featCats.map(c => `<span class="hp-prev-cat-pill">${esc(c.name)}</span>`).join('')}</div>
+        </div>` : ''}
+      ${sectionsHtml}
+    `;
+  };
+
   const renderAnns = () => {
     const box = root.querySelector('#hp-ann-list');
-    box.innerHTML = (hp.announcements || []).map((a, i) => `
-      <div style="display:flex;gap:8px;align-items:center">
-        <input data-ann="${i}" value="${esc(a.text || '')}" />
-        <label class="checkbox-label"><input type="checkbox" data-ann-act="${i}" ${a.active !== false ? 'checked' : ''} /><span>On</span></label>
-        <button class="icon-btn sm text-danger" data-ann-del="${i}">×</button>
-      </div>`).join('');
-    box.querySelectorAll('[data-ann]').forEach(el => el.oninput = () => { hp.announcements[Number(el.dataset.ann)].text = el.value; });
-    box.querySelectorAll('[data-ann-act]').forEach(el => el.onchange = () => { hp.announcements[Number(el.dataset.annAct)].active = el.checked; });
+    const anns = hp.announcements || [];
+    if (!anns.length) {
+      box.innerHTML = `<p class="text-xs text-muted" style="margin:0">No announcement messages yet.</p>`;
+      renderPreview();
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap panel"><table class="data-table compact form-table">
+      <thead><tr><th>Message</th><th style="width:68px">Active</th><th style="width:44px"></th></tr></thead>
+      <tbody>
+        ${anns.map((a, i) => `<tr>
+          <td><input data-ann="${i}" value="${esc(a.text || '')}" placeholder="e.g. Free shipping above ₹1,499.00" /></td>
+          <td class="text-center"><input type="checkbox" data-ann-act="${i}" ${a.active !== false ? 'checked' : ''} /></td>
+          <td class="text-right"><button class="icon-btn sm text-danger" data-ann-del="${i}" title="Remove">×</button></td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
+    box.querySelectorAll('[data-ann]').forEach(el => el.oninput = () => { hp.announcements[Number(el.dataset.ann)].text = el.value; renderPreview(); });
+    box.querySelectorAll('[data-ann-act]').forEach(el => el.onchange = () => { hp.announcements[Number(el.dataset.annAct)].active = el.checked; renderPreview(); });
     box.querySelectorAll('[data-ann-del]').forEach(el => el.onclick = () => { hp.announcements.splice(Number(el.dataset.annDel), 1); renderAnns(); });
+    renderPreview();
   };
   renderAnns();
   root.querySelector('#hp-add-ann').onclick = () => { hp.announcements = [...(hp.announcements || []), { text: '', active: true }]; renderAnns(); };
@@ -359,31 +554,36 @@ export async function renderHomepage(root, { app }) {
     const banners = hp.banners || [];
     if (!banners.length) {
       box.innerHTML = `<p class="text-xs text-muted" style="margin:0">No promotional banners added yet.</p>`;
+      renderPreview();
       return;
     }
-    box.innerHTML = banners.map((b, i) => `
-      <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg-subtle)">
-        <div class="form-grid-3">
-          <div class="field mb-2"><label>Heading</label><input data-ban="${i}:heading" value="${esc(b.heading || '')}" placeholder="Mid-Season Edit" /></div>
-          <div class="field mb-2"><label>CTA Text</label><input data-ban="${i}:ctaText" value="${esc(b.ctaText || '')}" placeholder="Shop Now" /></div>
-          <div class="field mb-2"><label>Destination URL</label><input data-ban="${i}:ctaUrl" value="${esc(b.ctaUrl || '')}" placeholder="#category/shirts" /></div>
-          <div class="field col-span-2 mb-2"><label>Image URL</label><input data-ban="${i}:imageUrl" type="url" value="${esc(b.imageUrl || '')}" placeholder="https://..." /></div>
-          <div class="field mb-2"><label>Description</label><input data-ban="${i}:description" value="${esc(b.description || '')}" placeholder="Up to 30% off" /></div>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-          <label class="checkbox-label"><input type="checkbox" data-ban-act="${i}" ${b.active !== false ? 'checked' : ''} /><span>Active (Order ${i + 1})</span></label>
-          <div class="btn-row" style="gap:4px">
-            <button type="button" class="icon-btn sm" data-ban-mv="${i}:-1" ${i === 0 ? 'disabled' : ''}>↑</button>
-            <button type="button" class="icon-btn sm" data-ban-mv="${i}:1" ${i === banners.length - 1 ? 'disabled' : ''}>↓</button>
-            <button type="button" class="icon-btn sm text-danger" data-ban-del="${i}">×</button>
-          </div>
-        </div>
-      </div>`).join('');
+    box.innerHTML = `<div class="table-wrap panel"><table class="data-table compact form-table">
+      <thead><tr><th style="width:46px">#</th><th style="min-width:140px">Heading</th><th style="min-width:140px">Description</th><th style="min-width:150px">Image URL</th><th style="min-width:110px">CTA</th><th style="min-width:120px">Dest URL</th><th style="width:52px">On</th><th style="width:104px">Order</th></tr></thead>
+      <tbody>
+        ${banners.map((b, i) => `<tr>
+          <td class="mono text-xs">${i + 1}</td>
+          <td><input data-ban="${i}:heading" value="${esc(b.heading || '')}" placeholder="Mid-Season Edit" /></td>
+          <td><input data-ban="${i}:description" value="${esc(b.description || '')}" placeholder="Up to 30% off" /></td>
+          <td><input data-ban="${i}:imageUrl" type="url" value="${esc(b.imageUrl || '')}" placeholder="https://..." /></td>
+          <td><input data-ban="${i}:ctaText" value="${esc(b.ctaText || '')}" placeholder="Shop Now" /></td>
+          <td><input data-ban="${i}:ctaUrl" value="${esc(b.ctaUrl || '')}" placeholder="#catalog" /></td>
+          <td class="text-center"><input type="checkbox" data-ban-act="${i}" ${b.active !== false ? 'checked' : ''} /></td>
+          <td class="text-right">
+            <div class="btn-row" style="justify-content:flex-end;gap:2px">
+              <button type="button" class="icon-btn sm" data-ban-mv="${i}:-1" ${i === 0 ? 'disabled' : ''}>↑</button>
+              <button type="button" class="icon-btn sm" data-ban-mv="${i}:1" ${i === banners.length - 1 ? 'disabled' : ''}>↓</button>
+              <button type="button" class="icon-btn sm text-danger" data-ban-del="${i}">×</button>
+            </div>
+          </td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
     box.querySelectorAll('[data-ban]').forEach(el => el.oninput = () => {
       const [idx, k] = el.dataset.ban.split(':');
       hp.banners[Number(idx)][k] = el.value;
+      renderPreview();
     });
-    box.querySelectorAll('[data-ban-act]').forEach(el => el.onchange = () => { hp.banners[Number(el.dataset.banAct)].active = el.checked; });
+    box.querySelectorAll('[data-ban-act]').forEach(el => el.onchange = () => { hp.banners[Number(el.dataset.banAct)].active = el.checked; renderPreview(); });
     box.querySelectorAll('[data-ban-mv]').forEach(el => el.onclick = () => {
       const [idx, d] = el.dataset.banMv.split(':').map(Number);
       const sw = idx + d;
@@ -392,12 +592,61 @@ export async function renderHomepage(root, { app }) {
       renderBans();
     });
     box.querySelectorAll('[data-ban-del]').forEach(el => el.onclick = () => { hp.banners.splice(Number(el.dataset.banDel), 1); renderBans(); });
+    renderPreview();
   };
   renderBans();
   root.querySelector('#hp-add-ban').onclick = () => {
     hp.banners = [...(hp.banners || []), { heading: '', description: '', imageUrl: '', ctaText: 'Explore', ctaUrl: '#catalog', active: true, sortOrder: (hp.banners?.length || 0) + 1 }];
     renderBans();
   };
+
+  // Bind live preview updates for static inputs
+  ['#hp-ann-dur', '#hp-hero-act', '#hp-h-eye', '#hp-h-head', '#hp-h-sub', '#hp-h-img', '#hp-h-ctat', '#hp-h-ctau'].forEach(sel => {
+    const el = root.querySelector(sel);
+    el?.addEventListener('input', renderPreview);
+    el?.addEventListener('change', renderPreview);
+  });
+  root.querySelectorAll('[data-fcat],[data-sec-h],[data-sec-l],[data-sec-v]').forEach(el => {
+    el.addEventListener('input', renderPreview);
+    el.addEventListener('change', renderPreview);
+  });
+  renderPreview();
+
+  const hpDraft = app.attachFormDraft(root, {
+    key: 'settings:homepage',
+    bannerHost: root.querySelector('#hp-draft-slot'),
+    saveBtn: root.querySelector('#hp-draft'),
+    getData: () => ({
+      dur: root.querySelector('#hp-ann-dur').value,
+      hero: {
+        active: root.querySelector('#hp-hero-act').checked,
+        eyebrow: root.querySelector('#hp-h-eye').value,
+        headline: root.querySelector('#hp-h-head').value,
+        subheadline: root.querySelector('#hp-h-sub').value,
+        imageUrl: root.querySelector('#hp-h-img').value,
+        ctaText: root.querySelector('#hp-h-ctat').value,
+        ctaUrl: root.querySelector('#hp-h-ctau').value
+      },
+      announcements: hp.announcements,
+      banners: hp.banners,
+      featuredCategoryIds: [...root.querySelectorAll('[data-fcat]:checked')].map(el => el.dataset.fcat)
+    }),
+    applyData: (d) => {
+      if (d.dur) root.querySelector('#hp-ann-dur').value = d.dur;
+      if (d.hero) {
+        root.querySelector('#hp-hero-act').checked = d.hero.active !== false;
+        root.querySelector('#hp-h-eye').value = d.hero.eyebrow || '';
+        root.querySelector('#hp-h-head').value = d.hero.headline || '';
+        root.querySelector('#hp-h-sub').value = d.hero.subheadline || '';
+        root.querySelector('#hp-h-img').value = d.hero.imageUrl || '';
+        root.querySelector('#hp-h-ctat').value = d.hero.ctaText || '';
+        root.querySelector('#hp-h-ctau').value = d.hero.ctaUrl || '';
+      }
+      if (Array.isArray(d.announcements)) { hp.announcements = d.announcements; renderAnns(); }
+      if (Array.isArray(d.banners)) { hp.banners = d.banners; renderBans(); }
+      renderPreview();
+    }
+  });
 
   root.querySelector('#hp-save').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
     hp.announcementDurationSec = Number(root.querySelector('#hp-ann-dur').value || 4);
@@ -427,48 +676,6 @@ export async function renderHomepage(root, { app }) {
       app.toast('Homepage saved & live for storefront.', 'success');
     } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
   }, 'Publishing…');
-
-  const hpDraftBtn = document.createElement('button');
-  hpDraftBtn.type = 'button';
-  hpDraftBtn.className = 'btn btn-secondary';
-  hpDraftBtn.innerHTML = `${icon('save', 14)} Save Draft`;
-  root.querySelector('#hp-save').before(hpDraftBtn);
-  const hpDraftSlot = document.createElement('div');
-  root.querySelector('.view-header').after(hpDraftSlot);
-  const hpDraft = app.attachFormDraft(root, {
-    key: 'settings:homepage',
-    bannerHost: hpDraftSlot,
-    saveBtn: hpDraftBtn,
-    getData: () => ({
-      dur: root.querySelector('#hp-ann-dur').value,
-      hero: {
-        active: root.querySelector('#hp-hero-act').checked,
-        eyebrow: root.querySelector('#hp-h-eye').value,
-        headline: root.querySelector('#hp-h-head').value,
-        subheadline: root.querySelector('#hp-h-sub').value,
-        imageUrl: root.querySelector('#hp-h-img').value,
-        ctaText: root.querySelector('#hp-h-ctat').value,
-        ctaUrl: root.querySelector('#hp-h-ctau').value
-      },
-      announcements: hp.announcements,
-      banners: hp.banners,
-      featuredCategoryIds: [...root.querySelectorAll('[data-fcat]:checked')].map(el => el.dataset.fcat)
-    }),
-    applyData: (d) => {
-      if (d.dur) root.querySelector('#hp-ann-dur').value = d.dur;
-      if (d.hero) {
-        root.querySelector('#hp-hero-act').checked = d.hero.active !== false;
-        root.querySelector('#hp-h-eye').value = d.hero.eyebrow || '';
-        root.querySelector('#hp-h-head').value = d.hero.headline || '';
-        root.querySelector('#hp-h-sub').value = d.hero.subheadline || '';
-        root.querySelector('#hp-h-img').value = d.hero.imageUrl || '';
-        root.querySelector('#hp-h-ctat').value = d.hero.ctaText || '';
-        root.querySelector('#hp-h-ctau').value = d.hero.ctaUrl || '';
-      }
-      if (Array.isArray(d.announcements)) { hp.announcements = d.announcements; renderAnns(); }
-      if (Array.isArray(d.banners)) { hp.banners = d.banners; renderBans(); }
-    }
-  });
 }
 
 // ============================================================================
@@ -511,8 +718,11 @@ export async function renderStoreSettings(root, { app }) {
           <div class="form-grid">
             <div class="field"><label>Currency Code</label><input id="st-cur-code" value="${esc(s.currencyCode || 'INR')}" /></div>
             <div class="field"><label>Currency Symbol</label><input id="st-cur-sym" value="${esc(s.currencySymbol || '₹')}" /></div>
-            <div class="field"><label>Free Shipping Threshold</label><input id="st-free-sh" type="number" min="0" value="${s.freeShippingThreshold ?? 1499}" /></div>
-            <div class="field"><label>Flat Shipping Fee</label><input id="st-flat-sh" type="number" min="0" value="${s.flatShippingFee ?? 99}" /></div>
+            <div class="field"><label>Free Shipping Threshold</label><input id="st-free-sh" type="number" min="0" step="0.01" value="${s.freeShippingThreshold ?? 1499}" /></div>
+            <div class="field"><label>Home State (Default: Kerala)</label><input id="st-home-state" value="${esc(s.homeState || 'Kerala')}" /></div>
+            <div class="field"><label>Shipping Inside Kerala (Default ₹99.00)</label><input id="st-flat-sh" type="number" min="0" step="0.01" value="${s.flatShippingFee ?? 99}" /></div>
+            <div class="field"><label>Shipping Outside Kerala (Default ₹199.00)</label><input id="st-out-sh" type="number" min="0" step="0.01" value="${s.outsideKeralaShippingFee ?? 199}" /></div>
+            <div class="field"><label>Strict Return Window (Days)</label><input id="st-ret-days" type="number" min="1" max="30" value="${s.returnWindowDays ?? 7}" /></div>
             <div class="field"><label>UPI ID</label><input id="st-upi-id" value="${esc(s.upiId || '')}" placeholder="store@upi" /></div>
             <div class="field"><label>UPI Account Name</label><input id="st-upi-name" value="${esc(s.upiAccountName || '')}" /></div>
             <div class="field"><label>Tax Rate (%)</label><input id="st-tax" type="number" min="0" step="0.1" value="${s.taxRate ?? 5}" /></div>
@@ -550,7 +760,10 @@ export async function renderStoreSettings(root, { app }) {
     currencyCode: root.querySelector('#st-cur-code').value.trim() || 'INR',
     currencySymbol: root.querySelector('#st-cur-sym').value.trim() || '₹',
     freeShippingThreshold: Number(root.querySelector('#st-free-sh').value || 0),
-    flatShippingFee: Number(root.querySelector('#st-flat-sh').value || 0),
+    homeState: root.querySelector('#st-home-state').value.trim() || 'Kerala',
+    flatShippingFee: Number(root.querySelector('#st-flat-sh').value || 99),
+    outsideKeralaShippingFee: Number(root.querySelector('#st-out-sh').value || 199),
+    returnWindowDays: Math.max(1, Math.floor(Number(root.querySelector('#st-ret-days').value || 7))),
     upiId: root.querySelector('#st-upi-id').value.trim(),
     upiAccountName: root.querySelector('#st-upi-name').value.trim(),
     taxRate: Number(root.querySelector('#st-tax').value || 0),
@@ -582,7 +795,10 @@ export async function renderStoreSettings(root, { app }) {
       root.querySelector('#st-cur-code').value = d.currencyCode || 'INR';
       root.querySelector('#st-cur-sym').value = d.currencySymbol || '₹';
       root.querySelector('#st-free-sh').value = d.freeShippingThreshold ?? 1499;
+      root.querySelector('#st-home-state').value = d.homeState || 'Kerala';
       root.querySelector('#st-flat-sh').value = d.flatShippingFee ?? 99;
+      root.querySelector('#st-out-sh').value = d.outsideKeralaShippingFee ?? 199;
+      root.querySelector('#st-ret-days').value = d.returnWindowDays ?? 7;
       root.querySelector('#st-upi-id').value = d.upiId || '';
       root.querySelector('#st-upi-name').value = d.upiAccountName || '';
       root.querySelector('#st-tax').value = d.taxRate ?? 5;
@@ -959,25 +1175,30 @@ export async function renderPolicies(root, { app }) {
     state.cache.policies = snap.exists() ? snap.data() : {};
   }
   const pol = state.cache.policies;
-  const cur = pol[activePolicy] || { content: '', updatedAt: null };
+  const savedCur = pol[activePolicy] || { content: '', updatedAt: null };
+  const usingPresetFallback = !String(savedCur.content || '').trim();
+  const displayContent = usingPresetFallback ? (PRESET_POLICIES[activePolicy] || '') : savedCur.content;
 
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta"><h2>Policies &amp; Content</h2><p>Dynamic variables supported: <code>{{storeName}}</code>, <code>{{supportEmail}}</code>, <code>{{supportPhone}}</code>, <code>{{currency}}</code>.</p></div>
-      <div class="btn-row">
+      <div class="btn-row" style="flex-wrap:wrap">
         <span class="draft-status-pill hidden" data-draft-indicator></span>
+        <button type="button" class="btn btn-secondary" id="pol-load-preset">Load Preset</button>
+        <button type="button" class="btn btn-secondary" id="pol-load-all">Publish All Presets</button>
         <button type="button" class="btn btn-secondary" id="pol-draft">${icon('save', 14)} Save Draft</button>
         <button class="btn btn-secondary" id="pol-preview">Preview Live</button>
         <button class="btn btn-primary" id="pol-save">Save Policy</button>
       </div>
     </div>
     <div id="pol-draft-slot"></div>
+    ${usingPresetFallback ? `<div class="alert alert-info text-xs mb-3"><strong>Preset loaded:</strong> This policy isn't published yet — review/customize the text below (includes Kerala ₹99 / outside ₹199 shipping and strict 7-day new/unused/tags-intact return rules) and click <strong>Save Policy</strong> to publish.</div>` : ''}
     <div class="tabs">
       ${POLICY_KEYS.map(([k, lbl]) => `<button class="tab-btn ${activePolicy === k ? 'active' : ''}" data-pk="${k}">${lbl}</button>`).join('')}
     </div>
     <div class="panel"><div class="panel-body">
-      <div class="text-xs text-muted mb-2">Last updated: ${esc(fmtDate(cur.updatedAt, true))}</div>
-      <textarea id="pol-text" rows="14" placeholder="Write policy content using {{storeName}} so renaming the store updates policies automatically…">${esc(cur.content || '')}</textarea>
+      <div class="text-xs text-muted mb-2">Last published: ${esc(fmtDate(savedCur.updatedAt, true))}</div>
+      <textarea id="pol-text" rows="16" placeholder="Write policy content using {{storeName}} so renaming the store updates policies automatically…">${esc(displayContent)}</textarea>
     </div></div>`;
 
   const polDraft = app.attachFormDraft(root, {
@@ -987,6 +1208,33 @@ export async function renderPolicies(root, { app }) {
   });
 
   root.querySelectorAll('[data-pk]').forEach(b => b.onclick = () => { activePolicy = b.dataset.pk; renderPolicies(root, { app }); });
+  root.querySelector('#pol-load-preset').onclick = () => {
+    root.querySelector('#pol-text').value = PRESET_POLICIES[activePolicy] || '';
+    app.toast('Preset loaded into editor. Click Save Policy to publish.', 'info');
+  };
+  root.querySelector('#pol-load-all').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const ok = await app.confirmDialog({
+      title: 'Publish all 6 preset policies?',
+      message: 'This will save Shipping (₹99 KL / ₹199 outside), Returns (strict 7-day, new/unused/tags intact), Refunds, Exchanges, Privacy, and Terms & Conditions to Firestore using dynamic store variables.',
+      confirmText: 'Publish All 6'
+    });
+    if (!ok) return;
+    app.withBtnLoading(btn, async () => {
+      const nowIso = new Date().toISOString();
+      const next = { ...pol, updatedAt: serverTimestamp() };
+      POLICY_KEYS.forEach(([k]) => { next[k] = { content: PRESET_POLICIES[k] || '', updatedAt: nowIso }; });
+      try {
+        await setDoc(doc(db, COLLECTIONS.settings, 'policies'), next, { merge: true });
+        state.cache.policies = next;
+        polDraft.clear();
+        await app.log('POLICIES_PRESET_PUBLISHED', 'settings', 'policies', 'Published all 6 preset policies & terms');
+        app.toast('All 6 preset policies published!', 'success');
+        renderPolicies(root, { app });
+      } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+    }, 'Publishing…');
+  };
+
   const renderVars = (txt) => renderTemplate(txt, {
     storeName: app.storeName(), supportEmail: state.store.supportEmail || 'support@xcmen.in',
     supportPhone: state.store.supportPhone || '', currency: app.currency()
@@ -1004,18 +1252,22 @@ export async function renderPolicies(root, { app }) {
     polDraft.clear();
     await app.log('POLICY_UPDATED', 'settings', `policies.${activePolicy}`, `Updated ${activePolicy} policy`);
     app.toast('Policy saved & live on storefront.', 'success');
+    renderPolicies(root, { app });
   }, 'Saving…');
 }
 
 // ============================================================================
-// 10. REPORTS & ANALYTICS
+// 10. REPORTS & ANALYTICS (With Live Search Bars on All Tables)
 // ============================================================================
 let repTab = 'sales';
+let repSearch = '';
+let repKeepFocus = false;
 export async function renderReports(root, { app }) {
   const { state, fmtMoney, getCostPrice } = app;
   const orders = state.cache.orders;
   const valid = orders.filter(o => o.status !== 'Cancelled');
   const sum = (arr, fn) => arr.reduce((s, x) => s + Number(fn(x) || 0), 0);
+  const q = repSearch.trim().toLowerCase();
 
   const tabs = [['sales','Sales'],['products','Products'],['inventory','Inventory'],['customers','Customers'],['payments','Payments'],['coupons','Coupons']];
   root.innerHTML = `
@@ -1025,10 +1277,22 @@ export async function renderReports(root, { app }) {
     </div>
     <div class="tabs">${tabs.map(([k, l]) => `<button class="tab-btn ${repTab === k ? 'active' : ''}" data-rtab="${k}">${l}</button>`).join('')}</div>
     <div id="rep-body"></div>`;
-  root.querySelectorAll('[data-rtab]').forEach(b => b.onclick = () => { repTab = b.dataset.rtab; renderReports(root, { app }); });
+  root.querySelectorAll('[data-rtab]').forEach(b => b.onclick = () => { repTab = b.dataset.rtab; repSearch = ''; repKeepFocus = false; renderReports(root, { app }); });
 
   const body = root.querySelector('#rep-body');
   let exportData = { name: 'report', headers: [], rows: [] };
+  const bindSearch = (placeholder) => {
+    const inp = body.querySelector('#rep-search');
+    if (!inp) return;
+    inp.placeholder = placeholder;
+    inp.value = repSearch;
+    inp.oninput = debounce((e) => { repSearch = e.target.value; repKeepFocus = true; renderReports(root, { app }); }, 200);
+    if (repKeepFocus) {
+      repKeepFocus = false;
+      inp.focus();
+      try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch {}
+    }
+  };
 
   if (repTab === 'sales') {
     const rev = sum(valid, o => o.total);
@@ -1037,6 +1301,7 @@ export async function renderReports(root, { app }) {
     const ref = sum(orders, o => o.refundedAmount);
     const net = Math.max(0, rev - ref);
     const aov = valid.length ? rev / valid.length : 0;
+    const filteredOrders = orders.filter(o => !q || [o.orderNumber, o.id, o.customerName, o.customerPhone, o.status, o.paymentMethod].join(' ').toLowerCase().includes(q));
     body.innerHTML = `
       <div class="kpi-grid mb-3">
         <div class="kpi-card"><span class="kpi-label">Gross Order Revenue</span><span class="kpi-value">${esc(fmtMoney(rev))}</span></div>
@@ -1046,41 +1311,104 @@ export async function renderReports(root, { app }) {
         <div class="kpi-card"><span class="kpi-label">Shipping Revenue</span><span class="kpi-value">${esc(fmtMoney(ship))}</span></div>
         <div class="kpi-card"><span class="kpi-label">Avg Order Value</span><span class="kpi-value">${esc(fmtMoney(aov))}</span></div>
       </div>
-      <div class="alert alert-neutral text-xs"><strong>Formulas:</strong> Gross Revenue = Σ(order.total where status ≠ Cancelled) · Net Sales = Gross Revenue − Σ(refundedAmount) · AOV = Gross Revenue ÷ Valid Order Count.</div>`;
-    exportData = { name: 'xcmen-sales-report', headers: ['orderId', 'date', 'status', 'subtotal', 'discount', 'shippingFee', 'total', 'refundedAmount'], rows: orders.map(o => ({ orderId: o.orderNumber || o.id, date: fmtDate(o.createdAt || o.createdAtMs), status: o.status, subtotal: o.subtotal || 0, discount: o.discount || 0, shippingFee: o.shippingFee || 0, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
+      <div class="alert alert-neutral text-xs mb-3"><strong>Formulas:</strong> Gross Revenue = Σ(order.total where status ≠ Cancelled) · Net Sales = Gross Revenue − Σ(refundedAmount) · AOV = Gross Revenue ÷ Valid Order Count.</div>
+      <div class="panel">
+        <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
+        <div class="table-wrap"><table class="data-table compact">
+          <thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Status</th><th>Payment</th><th class="num">Discount</th><th class="num">Shipping</th><th class="num">Total</th><th class="num">Refunded</th></tr></thead>
+          <tbody>
+            ${filteredOrders.length ? filteredOrders.map(o => `<tr>
+              <td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
+              <td class="text-xs">${esc(fmtDate(o.createdAt || o.createdAtMs))}</td>
+              <td>${esc(o.customerName || '—')}</td>
+              <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
+              <td class="text-xs">${esc(o.paymentMethod || 'COD')}</td>
+              <td class="num">${esc(fmtMoney(o.discount || 0))}</td>
+              <td class="num">${esc(fmtMoney(o.shippingFee || 0))}</td>
+              <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
+              <td class="num text-danger">${esc(fmtMoney(o.refundedAmount || 0))}</td>
+            </tr>`).join('') : `<tr><td colspan="9" class="text-center text-muted" style="padding:18px">No matching orders.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>`;
+    bindSearch('Search order ID, customer, status, payment…');
+    exportData = { name: 'xcmen-sales-report', headers: ['orderId', 'date', 'customer', 'status', 'subtotal', 'discount', 'shippingFee', 'total', 'refundedAmount'], rows: filteredOrders.map(o => ({ orderId: o.orderNumber || o.id, date: fmtDate(o.createdAt || o.createdAtMs), customer: o.customerName || '', status: o.status, subtotal: o.subtotal || 0, discount: o.discount || 0, shippingFee: o.shippingFee || 0, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
   } else if (repTab === 'products') {
     const perf = {};
     state.cache.products.forEach(p => { perf[p.id] = { title: p.title, style: p.styleCode, colour: p.colour, units: 0, revenue: 0 }; });
     valid.forEach(o => (o.items || []).forEach(it => {
-      const q = Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0));
+      const qty = Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0));
       if (!perf[it.productId]) perf[it.productId] = { title: it.title || 'Item', style: '', colour: it.colour || '', units: 0, revenue: 0 };
-      perf[it.productId].units += q;
-      perf[it.productId].revenue += q * Number(it.unitPrice ?? it.price ?? 0);
+      perf[it.productId].units += qty;
+      perf[it.productId].revenue += qty * Number(it.unitPrice ?? it.price ?? 0);
     }));
-    const list = Object.values(perf).sort((a, b) => b.revenue - a.revenue);
-    body.innerHTML = `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th>Style / Colour</th><th class="num">Units Sold</th><th class="num">Revenue</th></tr></thead><tbody>${list.map(x => `<tr><td>${esc(x.title)}</td><td>${esc(x.style)} · ${esc(x.colour)}</td><td class="num">${x.units}</td><td class="num fw-600">${esc(fmtMoney(x.revenue))}</td></tr>`).join('')}</tbody></table></div></div>`;
+    const list = Object.values(perf)
+      .filter(x => !q || [x.title, x.style, x.colour].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => b.revenue - a.revenue);
+    body.innerHTML = `<div class="panel">
+      <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th>Style / Colour</th><th class="num">Units Sold</th><th class="num">Revenue</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td>${esc(x.title)}</td><td>${esc(x.style)} · ${esc(x.colour)}</td><td class="num">${x.units}</td><td class="num fw-600">${esc(fmtMoney(x.revenue))}</td></tr>`).join('') : `<tr><td colspan="4" class="text-center text-muted" style="padding:18px">No matching products.</td></tr>`}</tbody></table></div>
+    </div>`;
+    bindSearch('Search product name, style code, or colour…');
     exportData = { name: 'xcmen-product-performance', headers: ['title', 'style', 'colour', 'units', 'revenue'], rows: list };
   } else if (repTab === 'inventory') {
     const list = state.cache.products.map(p => {
       const units = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
       const cost = getCostPrice(p.id);
       return { title: p.title, styleCode: p.styleCode, colour: p.colour, units, cost, valuation: units * cost };
-    });
-    body.innerHTML = `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th>Colour</th><th class="num">Units</th><th class="num">Unit Cost</th><th class="num">Valuation</th></tr></thead><tbody>${list.map(x => `<tr><td>${esc(x.title)}</td><td>${esc(x.colour)}</td><td class="num">${x.units}</td><td class="num">${esc(fmtMoney(x.cost))}</td><td class="num fw-600">${esc(fmtMoney(x.valuation))}</td></tr>`).join('')}</tbody></table></div></div>`;
+    }).filter(x => !q || [x.title, x.styleCode, x.colour].join(' ').toLowerCase().includes(q));
+    body.innerHTML = `<div class="panel">
+      <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Product</th><th>Style</th><th>Colour</th><th class="num">Units</th><th class="num">Unit Cost</th><th class="num">Valuation</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td>${esc(x.title)}</td><td class="mono">${esc(x.styleCode || '—')}</td><td>${esc(x.colour)}</td><td class="num">${x.units}</td><td class="num">${esc(fmtMoney(x.cost))}</td><td class="num fw-600">${esc(fmtMoney(x.valuation))}</td></tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:18px">No matching inventory items.</td></tr>`}</tbody></table></div>
+    </div>`;
+    bindSearch('Search product, style code, or colour…');
     exportData = { name: 'xcmen-inventory-report', headers: ['title', 'styleCode', 'colour', 'units', 'cost', 'valuation'], rows: list };
   } else if (repTab === 'customers') {
-    const counts = {};
-    orders.forEach(o => { const k = o.userId || o.customerEmail || o.customerPhone; if (k) counts[k] = (counts[k] || 0) + 1; });
-    const returning = Object.values(counts).filter(n => n > 1).length;
-    body.innerHTML = `<div class="kpi-grid"><div class="kpi-card"><span class="kpi-label">Registered Customers</span><span class="kpi-value">${state.cache.users.length}</span></div><div class="kpi-card"><span class="kpi-label">Ordering Customers</span><span class="kpi-value">${Object.keys(counts).length}</span></div><div class="kpi-card"><span class="kpi-label">Returning (2+ Orders)</span><span class="kpi-value">${returning}</span></div></div>`;
-    exportData = { name: 'xcmen-customer-report', headers: ['id', 'name', 'email', 'phone'], rows: state.cache.users };
+    const stats = {};
+    orders.forEach(o => {
+      const k = o.userId || o.customerEmail || o.customerPhone;
+      if (!k) return;
+      if (!stats[k]) stats[k] = { count: 0, spent: 0 };
+      stats[k].count++;
+      if (o.status !== 'Cancelled') stats[k].spent += Number(o.total || 0);
+    });
+    const returning = Object.values(stats).filter(s => s.count > 1).length;
+    const custRows = state.cache.users.map(u => {
+      const st = stats[u.id] || stats[u.email] || stats[u.phone] || { count: 0, spent: 0 };
+      return { id: u.id, name: u.name || u.displayName || 'Customer', email: u.email || '', phone: u.phone || '', orders: st.count, spent: st.spent, segment: st.count > 1 ? 'Returning' : (st.count === 1 ? 'New' : 'Lead') };
+    }).filter(u => !q || [u.name, u.email, u.phone, u.segment].join(' ').toLowerCase().includes(q));
+    body.innerHTML = `
+      <div class="kpi-grid mb-3"><div class="kpi-card"><span class="kpi-label">Registered Customers</span><span class="kpi-value">${state.cache.users.length}</span></div><div class="kpi-card"><span class="kpi-label">Ordering Customers</span><span class="kpi-value">${Object.keys(stats).length}</span></div><div class="kpi-card"><span class="kpi-label">Returning (2+ Orders)</span><span class="kpi-value">${returning}</span></div></div>
+      <div class="panel">
+        <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
+        <div class="table-wrap"><table class="data-table compact">
+          <thead><tr><th>Customer</th><th>Phone</th><th>Type</th><th class="num">Orders</th><th class="num">Total Spend</th></tr></thead>
+          <tbody>
+            ${custRows.length ? custRows.map(u => `<tr><td><strong>${esc(u.name)}</strong><div class="text-xs text-muted">${esc(u.email)}</div></td><td>${esc(u.phone || '—')}</td><td><span class="badge ${u.segment === 'Returning' ? 'badge-success' : ''}">${u.segment}</span></td><td class="num">${u.orders}</td><td class="num fw-600">${esc(fmtMoney(u.spent))}</td></tr>`).join('') : `<tr><td colspan="5" class="text-center text-muted" style="padding:18px">No matching customers.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>`;
+    bindSearch('Search customer name, email, phone, or type…');
+    exportData = { name: 'xcmen-customer-report', headers: ['id', 'name', 'email', 'phone', 'orders', 'spent', 'segment'], rows: custRows };
   } else if (repTab === 'payments') {
     const cod = sum(valid.filter(o => o.paymentMethod === 'COD'), o => o.total);
     const codCollected = sum(valid.filter(o => o.paymentMethod === 'COD' && o.paymentVerified), o => o.total);
     const upi = sum(valid.filter(o => o.paymentMethod === 'UPI'), o => o.total);
     const ver = sum(valid.filter(o => o.paymentMethod === 'UPI' && o.paymentVerified), o => o.total);
-    body.innerHTML = `<div class="kpi-grid"><div class="kpi-card"><span class="kpi-label">COD Total</span><span class="kpi-value">${esc(fmtMoney(cod))}</span></div><div class="kpi-card"><span class="kpi-label">COD Collected (Paid)</span><span class="kpi-value">${esc(fmtMoney(codCollected))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Total</span><span class="kpi-value">${esc(fmtMoney(upi))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Verified</span><span class="kpi-value">${esc(fmtMoney(ver))}</span></div><div class="kpi-card"><span class="kpi-label">Refunds</span><span class="kpi-value">${esc(fmtMoney(sum(orders, o => o.refundedAmount)))}</span></div></div>`;
-    exportData = { name: 'xcmen-payment-report', headers: ['orderId', 'paymentMethod', 'paymentStatus', 'paymentVerified', 'total', 'refundedAmount'], rows: orders.map(o => ({ orderId: o.orderNumber || o.id, paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus, paymentVerified: !!o.paymentVerified, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
+    const payRows = orders.filter(o => !q || [o.orderNumber, o.id, o.customerName, o.paymentMethod, o.paymentStatus, o.utr].join(' ').toLowerCase().includes(q));
+    body.innerHTML = `
+      <div class="kpi-grid mb-3"><div class="kpi-card"><span class="kpi-label">COD Total</span><span class="kpi-value">${esc(fmtMoney(cod))}</span></div><div class="kpi-card"><span class="kpi-label">COD Collected (Paid)</span><span class="kpi-value">${esc(fmtMoney(codCollected))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Total</span><span class="kpi-value">${esc(fmtMoney(upi))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Verified</span><span class="kpi-value">${esc(fmtMoney(ver))}</span></div><div class="kpi-card"><span class="kpi-label">Refunds</span><span class="kpi-value">${esc(fmtMoney(sum(orders, o => o.refundedAmount)))}</span></div></div>
+      <div class="panel">
+        <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
+        <div class="table-wrap"><table class="data-table compact">
+          <thead><tr><th>Order</th><th>Customer</th><th>Method</th><th>Status</th><th>UTR / Ref</th><th class="num">Total</th><th class="num">Refunded</th></tr></thead>
+          <tbody>
+            ${payRows.length ? payRows.map(o => `<tr><td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td><td>${esc(o.customerName || '—')}</td><td>${esc(o.paymentMethod || 'COD')}</td><td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${esc(o.paymentStatus || 'Pending')}</span></td><td class="mono text-xs">${esc(o.utr || '—')}</td><td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td><td class="num text-danger">${esc(fmtMoney(o.refundedAmount || 0))}</td></tr>`).join('') : `<tr><td colspan="7" class="text-center text-muted" style="padding:18px">No matching payments.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>`;
+    bindSearch('Search order ID, customer, COD/UPI, status, or UTR…');
+    exportData = { name: 'xcmen-payment-report', headers: ['orderId', 'paymentMethod', 'paymentStatus', 'paymentVerified', 'total', 'refundedAmount'], rows: payRows.map(o => ({ orderId: o.orderNumber || o.id, paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus, paymentVerified: !!o.paymentVerified, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
   } else {
     const cpMap = {};
     valid.filter(o => o.couponCode).forEach(o => {
@@ -1088,33 +1416,40 @@ export async function renderReports(root, { app }) {
       if (!cpMap[k]) cpMap[k] = { code: k, uses: 0, discountTotal: 0 };
       cpMap[k].uses++; cpMap[k].discountTotal += Number(o.discount || 0);
     });
-    const list = Object.values(cpMap);
-    body.innerHTML = `<div class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>Coupon Code</th><th class="num">Uses</th><th class="num">Total Discount</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td class="mono fw-700">${esc(x.code)}</td><td class="num">${x.uses}</td><td class="num">${esc(fmtMoney(x.discountTotal))}</td></tr>`).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px">No coupon redemptions yet.</td></tr>`}</tbody></table></div></div>`;
+    const list = Object.values(cpMap).filter(x => !q || x.code.toLowerCase().includes(q));
+    body.innerHTML = `<div class="panel">
+      <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Coupon Code</th><th class="num">Uses</th><th class="num">Total Discount</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td class="mono fw-700">${esc(x.code)}</td><td class="num">${x.uses}</td><td class="num">${esc(fmtMoney(x.discountTotal))}</td></tr>`).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px">No matching coupon redemptions.</td></tr>`}</tbody></table></div>
+    </div>`;
+    bindSearch('Search coupon code…');
     exportData = { name: 'xcmen-coupon-report', headers: ['code', 'uses', 'discountTotal'], rows: list };
   }
   root.querySelector('#rep-csv').onclick = () => { downloadCsv(exportData.name, exportData.headers, exportData.rows); app.toast('Report CSV downloaded.', 'success'); };
 }
 
 // ============================================================================
-// 11. ADMIN USERS & ROLES (Owner-Only, Kebab + Draft + Loader)
+// 11. ADMIN USERS & ROLES (Owner & Manager ONLY, Kebab + Draft + Loader)
 // ============================================================================
 export async function renderAdminUsers(root, { app }) {
   const { state } = app;
   const admins = state.cache.adminUsers;
+  const allowedRoles = ['owner', 'manager'];
+  const roleLabel = (r) => r === 'owner' ? 'Owner' : 'Manager';
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Admin Users &amp; Roles</h2><p>Enforced by Firestore Security Rules — only Owners can grant, modify, or revoke access.</p></div>
+      <div class="view-header-meta"><h2>Admin Users &amp; Roles</h2><p>Two roles only: <strong>Owner</strong> (full access) &amp; <strong>Manager</strong> (configurable operational permissions). Enforced by Firestore Rules.</p></div>
       <button class="btn btn-primary" id="adm-add">${icon('plus', 15)} Authorize Admin</button>
     </div>
-    <div class="alert alert-neutral text-xs">Users cannot self-register as admins. First create their Firebase Auth user in Firebase Console, then authorize their UID here. For defense-in-depth, also sync role claims via Firebase Admin SDK (see <code>README.md</code>).</div>
+    <div class="alert alert-neutral text-xs">Users cannot self-register as admins. First create their Firebase Auth user in Firebase Console, then authorize their UID here as <strong>Owner</strong> or <strong>Manager</strong>.</div>
     <div class="panel"><div class="table-wrap"><table class="data-table">
       <thead><tr><th>Admin</th><th>UID</th><th>Role</th><th>Permissions</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${admins.map(a => `<tr>
           <td><strong>${esc(a.displayName || 'Admin')}</strong><div class="text-xs text-muted">${esc(a.email || '')}</div></td>
           <td class="mono text-xs">${esc(a.id.slice(0, 12))}…</td>
-          <td><span class="badge badge-dark">${esc(a.role)}</span></td>
-          <td class="text-xs text-muted">${(a.permissions || []).includes('*') ? 'Full Access (*)' : `${(a.permissions || []).length} permission(s)`}</td>
+          <td><span class="badge ${a.role === 'owner' ? 'badge-dark' : 'badge-info'}">${roleLabel(a.role)}</span></td>
+          <td class="text-xs text-muted">${a.role === 'owner' || (a.permissions || []).includes('*') ? 'Full Access (*)' : `${(a.permissions || []).length} permission(s)`}</td>
           <td><span class="badge ${a.active ? 'badge-success' : 'badge-danger'}">${a.active ? 'Active' : 'Inactive'}</span></td>
           <td class="text-right">${app.renderKebabTrigger(`adm:${a.id}`)}</td>
         </tr>`).join('')}
@@ -1122,7 +1457,8 @@ export async function renderAdminUsers(root, { app }) {
     </table></div></div>`;
 
   const openAdmModal = (a = null) => {
-    const selectedPerms = new Set(a?.permissions || ROLE_PRESETS[a?.role || 'orders'] || []);
+    const initRole = allowedRoles.includes(a?.role) ? a.role : 'manager';
+    const selectedPerms = new Set(a?.permissions || ROLE_PRESETS[initRole] || []);
     const draftKey = a ? `admin:${a.id}` : 'admin:new';
     let draftCtl = null;
     app.openModal({
@@ -1135,28 +1471,39 @@ export async function renderAdminUsers(root, { app }) {
           <div class="field"><label>Firebase Auth UID *</label><input id="am-uid" class="mono" value="${esc(a?.id || '')}" ${a ? 'disabled' : ''} placeholder="Paste UID from Firebase Auth" /></div>
           <div class="field"><label>Email *</label><input id="am-email" type="email" value="${esc(a?.email || '')}" /></div>
           <div class="field"><label>Display Name</label><input id="am-name" value="${esc(a?.displayName || '')}" /></div>
-          <div class="field"><label>Role Preset</label><select id="am-role">${Object.keys(ROLE_PRESETS).map(r => `<option value="${r}" ${a?.role === r ? 'selected' : ''}>${r.toUpperCase()}</option>`).join('')}</select></div>
+          <div class="field"><label>Admin Role</label><select id="am-role"><option value="owner" ${initRole === 'owner' ? 'selected' : ''}>Owner (Full System Access)</option><option value="manager" ${initRole === 'manager' ? 'selected' : ''}>Manager</option></select></div>
         </div>
-        <label class="form-label mb-2" style="display:block">Granular Permissions</label>
+        <label class="form-label mb-2" style="display:block">Manager Permissions (Owner always has full access)</label>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px" class="mb-3">
-          ${ALL_PERMISSIONS.map(p => `<label class="checkbox-label text-xs"><input type="checkbox" data-aperm="${p.key}" ${selectedPerms.has('*') || selectedPerms.has(p.key) ? 'checked' : ''} /><span>${esc(p.label)}</span></label>`).join('')}
+          ${ALL_PERMISSIONS.filter(p => p.key !== 'manage_admins').map(p => `<label class="checkbox-label text-xs"><input type="checkbox" data-aperm="${p.key}" ${initRole === 'owner' || selectedPerms.has('*') || selectedPerms.has(p.key) ? 'checked' : ''} ${initRole === 'owner' ? 'disabled' : ''} /><span>${esc(p.label)}</span></label>`).join('')}
         </div>
         <label class="switch"><input type="checkbox" id="am-act" ${a?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active Administrator</span></label>`,
       footer: `<button type="button" class="btn btn-secondary" id="am-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="am-no">Cancel</button><button class="btn btn-primary" id="am-yes">Save Admin Role</button>`,
       onMount: (mb, mf) => {
+        const syncPermsDisabled = (role) => {
+          const isOwner = role === 'owner';
+          mb.querySelectorAll('[data-aperm]').forEach(cb => {
+            cb.disabled = isOwner;
+            if (isOwner) cb.checked = true;
+          });
+        };
         draftCtl = app.attachFormDraft(mb, {
           key: draftKey, bannerHost: mb.querySelector('#am-draft-slot'), saveBtn: mf.querySelector('#am-draft'),
           getData: () => ({ uid: mb.querySelector('#am-uid').value, email: mb.querySelector('#am-email').value, name: mb.querySelector('#am-name').value, role: mb.querySelector('#am-role').value, active: mb.querySelector('#am-act').checked, perms: [...mb.querySelectorAll('[data-aperm]:checked')].map(el => el.dataset.aperm) }),
-          applyData: (d) => { if (!a) mb.querySelector('#am-uid').value = d.uid || ''; mb.querySelector('#am-email').value = d.email || ''; mb.querySelector('#am-name').value = d.name || ''; if (d.role) mb.querySelector('#am-role').value = d.role; mb.querySelector('#am-act').checked = d.active !== false; if (Array.isArray(d.perms)) mb.querySelectorAll('[data-aperm]').forEach(cb => { cb.checked = d.perms.includes(cb.dataset.aperm); }); }
+          applyData: (d) => { if (!a) mb.querySelector('#am-uid').value = d.uid || ''; mb.querySelector('#am-email').value = d.email || ''; mb.querySelector('#am-name').value = d.name || ''; if (allowedRoles.includes(d.role)) { mb.querySelector('#am-role').value = d.role; syncPermsDisabled(d.role); } mb.querySelector('#am-act').checked = d.active !== false; if (Array.isArray(d.perms) && mb.querySelector('#am-role').value !== 'owner') mb.querySelectorAll('[data-aperm]').forEach(cb => { cb.checked = d.perms.includes(cb.dataset.aperm); }); }
         });
         mb.querySelector('#am-role').onchange = (e) => {
-          const preset = ROLE_PRESETS[e.target.value] || [];
-          mb.querySelectorAll('[data-aperm]').forEach(cb => { cb.checked = preset.includes('*') || preset.includes(cb.dataset.aperm); });
+          const role = e.target.value;
+          const preset = ROLE_PRESETS[role] || [];
+          syncPermsDisabled(role);
+          if (role !== 'owner') {
+            mb.querySelectorAll('[data-aperm]').forEach(cb => { cb.checked = preset.includes(cb.dataset.aperm); });
+          }
         };
         mf.querySelector('#am-no').onclick = app.closeModal;
         mf.querySelector('#am-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
           const uid = mb.querySelector('#am-uid').value.trim();
-          const role = mb.querySelector('#am-role').value;
+          const role = mb.querySelector('#am-role').value === 'owner' ? 'owner' : 'manager';
           if (!uid) return app.toast('Firebase Auth UID is required.', 'warning');
           const perms = role === 'owner' ? ['*'] : [...mb.querySelectorAll('[data-aperm]:checked')].map(el => el.dataset.aperm);
           try {

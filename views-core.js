@@ -11,7 +11,7 @@ import {
   esc, icon, fmtNum, fmtDate, fmtRelativeAge, toInputDate, badgeClassForStatus,
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
   computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId, sortSizes,
-  COURIER_OPTIONS, isLocalDelivery
+  COURIER_OPTIONS, isLocalDelivery, RETURN_WINDOW_DAYS, getReturnWindowInfo, calcShippingFeeByState
 } from './utils.js';
 
 // Shared helper to check if an order is inside the active date range
@@ -1204,8 +1204,8 @@ function openCreateOrderModal(app, onCreated = () => {}) {
             <button type="button" class="btn btn-sm btn-secondary" id="co-add-custom">${icon('plus', 13)} Custom Item</button>
           </div>
         </div>
-        <div class="panel-body">
-          <div id="co-items" style="display:grid;gap:8px"></div>
+        <div class="panel-body" style="padding:0">
+          <div id="co-items" class="table-wrap"></div>
         </div>
       </div>
 
@@ -1227,12 +1227,12 @@ function openCreateOrderModal(app, onCreated = () => {}) {
           <input id="co-disc" type="number" min="0" step="0.01" value="0" />
         </div>
         <div class="field">
-          <label>Shipping Fee (${esc(app.currency())})</label>
+          <label>Shipping Fee (${esc(app.currency())}) <span class="text-xs text-muted">(KL ${esc(fmtMoney(store.flatShippingFee ?? 99))} · Out ${esc(fmtMoney(store.outsideKeralaShippingFee ?? 199))})</span></label>
           <input id="co-ship" type="number" min="0" step="0.01" value="${Number(store.flatShippingFee ?? 99)}" />
         </div>
         <div class="field">
           <label>Calculated Grand Total</label>
-          <div id="co-total-display" class="fw-700 mono" style="height:38px;display:flex;align-items:center;font-size:17px">${esc(fmtMoney(0))}</div>
+          <div id="co-total-display" class="fw-700 mono tabular" style="height:38px;display:flex;align-items:center;font-size:17px">${esc(fmtMoney(0))}</div>
         </div>
       </div>
 
@@ -1244,6 +1244,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
     footer: `<button type="button" class="btn btn-secondary" id="co-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="co-cancel">Cancel</button><button class="btn btn-primary" id="co-submit">Create Order</button>`,
     onMount: (mb, mf) => {
       const destroyPickers = () => { pickers.forEach(p => p?.destroy()); pickers = []; };
+      let shipTouched = false;
       const computeTotals = () => {
         const subtotal = items.reduce((s, it) => s + Math.max(0, Number(it.quantity || 0)) * Math.max(0, Number(it.unitPrice || 0)), 0);
         const disc = Math.max(0, Number(mb.querySelector('#co-disc').value || 0));
@@ -1252,36 +1253,51 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         mb.querySelector('#co-total-display').textContent = fmtMoney(total);
         return { subtotal, discount: disc, shippingFee: ship, total };
       };
+      const syncShippingByState = () => {
+        if (shipTouched) return;
+        const fee = calcShippingFeeByState(mb.querySelector('#co-state').value, store);
+        mb.querySelector('#co-ship').value = fee;
+        computeTotals();
+      };
 
       const renderItems = () => {
         destroyPickers();
         const box = mb.querySelector('#co-items');
         if (!items.length) {
-          box.innerHTML = `<p class="text-xs text-muted" style="margin:0">Add at least one item.</p>`;
+          box.innerHTML = `<p class="text-xs text-muted" style="margin:14px">Add at least one item.</p>`;
           computeTotals();
           return;
         }
-        box.innerHTML = items.map((it, i) => {
-          if (it.mode === 'catalog' && products.length) {
-            const p = products.find(x => x.id === it.productId) || products[0];
-            const sizeOpts = sortSizes(Object.keys(p.sizeStock || {}).length ? Object.keys(p.sizeStock) : ['FS']);
-            return `<div style="display:grid;grid-template-columns:2.4fr 96px 72px 96px auto;gap:8px;align-items:center">
-              <div id="co-pk-${i}"></div>
-              <select data-ci-size="${i}">${sizeOpts.map(sz => `<option value="${esc(sz)}" ${sz === it.size ? 'selected' : ''}>${esc(sz)} (${p.sizeStock?.[sz] ?? 0})</option>`).join('')}</select>
-              <input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" />
-              <input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" />
-              <button type="button" class="icon-btn sm text-danger" data-ci-del="${i}" title="Remove">×</button>
-            </div>`;
-          }
-          return `<div style="display:grid;grid-template-columns:1.6fr 90px 72px 72px 96px auto;gap:8px;align-items:center">
-            <input type="text" data-ci-title="${i}" value="${esc(it.title)}" placeholder="Item title" />
-            <input type="text" data-ci-colour="${i}" value="${esc(it.colour)}" placeholder="Colour" />
-            <input type="text" data-ci-size-txt="${i}" value="${esc(it.size)}" placeholder="Size" />
-            <input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" />
-            <input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" />
-            <button type="button" class="icon-btn sm text-danger" data-ci-del="${i}" title="Remove">×</button>
-          </div>`;
-        }).join('');
+        box.innerHTML = `<table class="data-table compact form-table">
+          <thead><tr><th style="min-width:230px">Product / Item</th><th>Colour</th><th>Size</th><th class="num" style="width:76px">Qty</th><th class="num" style="width:104px">Unit Price</th><th class="num" style="width:100px">Line Total</th><th style="width:42px"></th></tr></thead>
+          <tbody>
+          ${items.map((it, i) => {
+            const lineTotal = Math.max(0, Number(it.quantity || 0)) * Math.max(0, Number(it.unitPrice || 0));
+            if (it.mode === 'catalog' && products.length) {
+              const p = products.find(x => x.id === it.productId) || products[0];
+              const sizeOpts = sortSizes(Object.keys(p.sizeStock || {}).length ? Object.keys(p.sizeStock) : ['FS']);
+              return `<tr>
+                <td><div id="co-pk-${i}"></div></td>
+                <td class="text-xs text-muted">${esc(it.colour || p.colour || '—')}</td>
+                <td><select data-ci-size="${i}" style="min-width:86px">${sizeOpts.map(sz => `<option value="${esc(sz)}" ${sz === it.size ? 'selected' : ''}>${esc(sz)} (${p.sizeStock?.[sz] ?? 0})</option>`).join('')}</select></td>
+                <td><input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" style="text-align:right" /></td>
+                <td><input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" style="text-align:right" /></td>
+                <td class="num fw-600" data-ci-lt="${i}">${esc(fmtMoney(lineTotal))}</td>
+                <td class="text-right"><button type="button" class="icon-btn sm text-danger" data-ci-del="${i}" title="Remove">×</button></td>
+              </tr>`;
+            }
+            return `<tr>
+              <td><input type="text" data-ci-title="${i}" value="${esc(it.title)}" placeholder="Item title" /></td>
+              <td><input type="text" data-ci-colour="${i}" value="${esc(it.colour)}" placeholder="Colour" style="width:92px" /></td>
+              <td><input type="text" data-ci-size-txt="${i}" value="${esc(it.size)}" placeholder="Size" style="width:74px" class="mono" /></td>
+              <td><input type="number" min="1" data-ci-qty="${i}" value="${it.quantity}" title="Qty" style="text-align:right" /></td>
+              <td><input type="number" min="0" step="0.01" data-ci-price="${i}" value="${it.unitPrice}" title="Unit Price" style="text-align:right" /></td>
+              <td class="num fw-600" data-ci-lt="${i}">${esc(fmtMoney(lineTotal))}</td>
+              <td class="text-right"><button type="button" class="icon-btn sm text-danger" data-ci-del="${i}" title="Remove">×</button></td>
+            </tr>`;
+          }).join('')}
+          </tbody>
+        </table>`;
 
         items.forEach((it, i) => {
           if (it.mode === 'catalog' && products.length) {
@@ -1302,6 +1318,11 @@ function openCreateOrderModal(app, onCreated = () => {}) {
             pickers.push(pk);
           }
         });
+        const updateRowTotal = (idx) => {
+          const lt = box.querySelector(`[data-ci-lt="${idx}"]`);
+          if (lt) lt.textContent = fmtMoney(Math.max(0, Number(items[idx].quantity || 0)) * Math.max(0, Number(items[idx].unitPrice || 0)));
+          computeTotals();
+        };
         box.querySelectorAll('[data-ci-size]').forEach(el => el.onchange = () => {
           const idx = Number(el.dataset.ciSize);
           const p = products.find(x => x.id === items[idx].productId);
@@ -1311,8 +1332,8 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         box.querySelectorAll('[data-ci-title]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciTitle)].title = el.value; });
         box.querySelectorAll('[data-ci-colour]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciColour)].colour = el.value; });
         box.querySelectorAll('[data-ci-size-txt]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciSizeTxt)].size = el.value.toUpperCase(); });
-        box.querySelectorAll('[data-ci-qty]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciQty)].quantity = Math.max(1, Math.floor(Number(el.value || 1))); computeTotals(); });
-        box.querySelectorAll('[data-ci-price]').forEach(el => el.oninput = () => { items[Number(el.dataset.ciPrice)].unitPrice = Math.max(0, Number(el.value || 0)); computeTotals(); });
+        box.querySelectorAll('[data-ci-qty]').forEach(el => el.oninput = () => { const i = Number(el.dataset.ciQty); items[i].quantity = Math.max(1, Math.floor(Number(el.value || 1))); updateRowTotal(i); });
+        box.querySelectorAll('[data-ci-price]').forEach(el => el.oninput = () => { const i = Number(el.dataset.ciPrice); items[i].unitPrice = Math.max(0, Number(el.value || 0)); updateRowTotal(i); });
         box.querySelectorAll('[data-ci-del]').forEach(el => el.onclick = () => { items.splice(Number(el.dataset.ciDel), 1); renderItems(); draftCtl?.saveNow(); });
         computeTotals();
       };
@@ -1333,8 +1354,9 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         items.push({ mode: 'custom', productId: '', title: 'Custom Item', colour: 'Black', category: 'T-shirts', size: 'L', sku: 'XCMANUAL', quantity: 1, unitPrice: 999 });
         renderItems();
       };
+      mb.querySelector('#co-state').addEventListener('input', syncShippingByState);
       mb.querySelector('#co-disc').oninput = computeTotals;
-      mb.querySelector('#co-ship').oninput = computeTotals;
+      mb.querySelector('#co-ship').oninput = () => { shipTouched = true; computeTotals(); };
       mb.querySelector('#co-pay').onchange = (e) => {
         const isUpi = e.target.value === 'UPI';
         const utr = mb.querySelector('#co-utr');
@@ -1350,6 +1372,8 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         mb.querySelector('#co-state').value = 'Kerala';
         mb.querySelector('#co-pin').value = '682016';
         mb.querySelector('#co-notes').value = 'Created from Admin Console for end-to-end testing';
+        shipTouched = false;
+        syncShippingByState();
         draftCtl?.saveNow();
       };
 
@@ -1626,15 +1650,22 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         </div>
       </div>`;
   } else if (st === 'Delivered') {
+    const retWin = getReturnWindowInfo(order, state.store?.returnWindowDays || RETURN_WINDOW_DAYS);
     nextActionHtml = `
-      <div class="next-action-card tone-success">
+      <div class="next-action-card ${retWin.expired ? 'tone-warn' : 'tone-success'}">
         <div class="next-action-head">
           <div>
             <h4>Delivered${order.deliveredAt ? ` on ${esc(fmtDate(order.deliveredAt))}` : ''}</h4>
             <p>${unpaidCod ? `COD payment of <strong>${esc(fmtMoney(codAmt))}</strong> is still marked unpaid.` : `Payment settled (${esc(order.paymentMethod || 'COD')} · ${esc(order.paymentStatus || 'Paid')}).`}</p>
+            <p class="text-xs mt-1" style="color:${retWin.expired ? 'var(--danger)' : 'var(--ink-secondary)'}">
+              ${retWin.expired
+                ? `<strong>7-day return window expired</strong>${retWin.deadlineDate ? ` (ended ${esc(fmtDate(retWin.deadlineDate))})` : ''} — Cancel &amp; Return actions are disabled.`
+                : `Strict <strong>7-day return policy</strong> (${retWin.daysLeft ?? 7} day(s) left${retWin.deadlineDate ? `, until ${esc(fmtDate(retWin.deadlineDate))}` : ''}). Items must be new, unused &amp; tags intact.`}
+            </p>
           </div>
-          <div class="btn-row">
+          <div class="btn-row" style="flex-wrap:wrap">
             ${unpaidCod ? `<button class="btn btn-sm btn-primary" id="na-cod-paid">${icon('check', 13)} Mark COD Paid</button>` : ''}
+            <button class="btn btn-sm btn-secondary" id="na-req-return" ${retWin.expired ? 'disabled title="Disabled after 7 days from delivery"' : ''}>${icon('repeat', 13)} Return / Exchange</button>
             ${waDelivered ? `<a class="btn btn-sm btn-ghost" href="${esc(waDelivered)}" target="_blank" rel="noopener">WhatsApp Thanks</a>` : ''}
           </div>
         </div>
@@ -1708,7 +1739,13 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
                 <td class="text-sm">${esc(it.size || '—')} / ${esc(it.colour || '—')}</td>
                 <td class="num">${active}${it.cancelledQty ? `<div class="text-xs text-danger">${it.cancelledQty} cancelled</div>` : ''}</td>
                 <td class="num">${esc(fmtMoney(it.unitPrice ?? it.price ?? 0))}</td>
-                <td class="text-right">${active > 0 && st !== 'Cancelled' ? `<button class="btn btn-sm btn-danger-outline" data-pcancel="${idx}">Cancel qty</button>` : '—'}</td>
+                <td class="text-right">${active > 0 && st !== 'Cancelled'
+                  ? (() => {
+                    const rw = getReturnWindowInfo(order, state.store?.returnWindowDays || RETURN_WINDOW_DAYS);
+                    const blocked = st === 'Delivered' && rw.expired;
+                    return `<button class="btn btn-sm btn-danger-outline" data-pcancel="${idx}" ${blocked ? 'disabled title="Disabled: more than 7 days since delivery"' : ''}>Cancel qty</button>`;
+                  })()
+                  : '—'}</td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -1739,7 +1776,11 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
             <div class="field mb-2">
               <label>Order Status</label>
               <select id="od-status">
-                ${['Pending','Confirmed','Shipped','Delivered','Cancelled'].map(s => `<option ${st === s ? 'selected' : ''}>${s}</option>`).join('')}
+                ${['Pending','Confirmed','Shipped','Delivered','Cancelled'].map(s => {
+                  const rw = getReturnWindowInfo(order, state.store?.returnWindowDays || RETURN_WINDOW_DAYS);
+                  const disCancel = s === 'Cancelled' && st === 'Delivered' && rw.expired;
+                  return `<option ${st === s ? 'selected' : ''} ${disCancel ? 'disabled' : ''}>${s}${disCancel ? ' (7-day window expired)' : ''}</option>`;
+                }).join('')}
               </select>
             </div>
             <div class="field mb-2">
@@ -1877,11 +1918,81 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
       }, 'Updating…'));
 
+      body.querySelector('#na-req-return')?.addEventListener('click', () => {
+        const rw = getReturnWindowInfo(order, state.store?.returnWindowDays || RETURN_WINDOW_DAYS);
+        if (rw.expired) return app.toast('Return/exchange disabled: more than 7 days since delivery.', 'warning');
+        const activeItems = activeItemsOf(order).filter(it => it.activeQty > 0);
+        if (!activeItems.length) return app.toast('No eligible items left on this order.', 'warning');
+        app.openModal({
+          title: `Create Return / Exchange — #${order.orderNumber || order.id}`,
+          subtitle: 'Strict 7-day policy from delivery date. Items must be new, unused & tags intact.',
+          body: `
+            <div class="alert alert-info text-xs">Delivery date: <strong>${esc(fmtDate(rw.deliveredDate || order.deliveredAt))}</strong> · Window ends: <strong>${esc(fmtDate(rw.deadlineDate))}</strong> (${rw.daysLeft ?? 7} day(s) left).</div>
+            <div class="form-grid">
+              <div class="field"><label>Request Type</label><select id="nret-type"><option>Return</option><option>Exchange</option></select></div>
+              <div class="field"><label>Item</label><select id="nret-item">${activeItems.map((it, idx) => `<option value="${idx}">${esc(it.title || it.productTitle || 'Item')} (${esc(it.size || 'FS')} / ${esc(it.colour || 'Std')}) — qty ${it.activeQty}</option>`).join('')}</select></div>
+              <div class="field"><label>Quantity</label><input id="nret-qty" type="number" min="1" max="${activeItems[0].activeQty}" value="1" /></div>
+              <div class="field"><label>Reason *</label><input id="nret-reason" type="text" placeholder="e.g. Size too small / Defective" /></div>
+            </div>
+            <label class="checkbox-label mt-2">
+              <input type="checkbox" id="nret-cond-ok" />
+              <span>Confirmed: item is <strong>brand new, unused, unwashed &amp; original tags intact</strong></span>
+            </label>
+          `,
+          footer: `<button class="btn btn-secondary" id="nret-no">Cancel</button><button class="btn btn-primary" id="nret-yes">Submit Request</button>`,
+          onMount: (mb, mf) => {
+            mb.querySelector('#nret-item').onchange = (e) => {
+              const sel = activeItems[Number(e.target.value)];
+              const qtyEl = mb.querySelector('#nret-qty');
+              qtyEl.max = sel?.activeQty || 1;
+              if (Number(qtyEl.value) > Number(qtyEl.max)) qtyEl.value = qtyEl.max;
+            };
+            mf.querySelector('#nret-no').onclick = app.closeModal;
+            mf.querySelector('#nret-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
+              const it = activeItems[Number(mb.querySelector('#nret-item').value)];
+              const qty = Math.max(1, Math.min(it.activeQty, Math.floor(Number(mb.querySelector('#nret-qty').value || 1))));
+              const reason = mb.querySelector('#nret-reason').value.trim();
+              if (!reason) return app.toast('Enter a reason for the return/exchange.', 'warning');
+              if (!mb.querySelector('#nret-cond-ok').checked) return app.toast('Confirm item is new, unused & tags intact.', 'warning');
+              try {
+                await addDoc(collection(db, COLLECTIONS.returns), {
+                  orderId: order.id,
+                  orderNumber: order.orderNumber || order.id,
+                  userId: order.userId || '',
+                  customerName: order.customerName || addr.name || '',
+                  type: mb.querySelector('#nret-type').value,
+                  productId: it.productId || '',
+                  productTitle: it.title || it.productTitle || 'Item',
+                  colour: it.colour || '',
+                  size: it.size || '',
+                  quantity: qty,
+                  reason,
+                  conditionConfirmed: true,
+                  itemCondition: 'Pending',
+                  status: 'Requested',
+                  restocked: false,
+                  createdAt: serverTimestamp(),
+                  createdAtMs: Date.now()
+                });
+                await app.log('RETURN_CREATED', 'return', order.id, `${mb.querySelector('#nret-type').value} requested for ${it.title} (${it.size}) × ${qty}`);
+                await app.refresh(['returns']);
+                app.closeModal();
+                app.toast('Return/exchange request created.', 'success');
+                reopen();
+              } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+            }, 'Submitting…');
+          }
+        });
+      });
+
       body.querySelector('#od-save-status').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
         const nextStatus = body.querySelector('#od-status').value;
         const note = body.querySelector('#od-status-note').value.trim();
         const shouldRestock = body.querySelector('#od-restock').checked;
         const markCodPaid = body.querySelector('#od-cod-paid')?.checked;
+        if (nextStatus.startsWith('Cancelled') && st === 'Delivered' && getReturnWindowInfo(order, state.store?.returnWindowDays || RETURN_WINDOW_DAYS).expired) {
+          return app.toast('Cancel disabled: more than 7 days since delivery.', 'warning');
+        }
         if (nextStatus === 'Cancelled' && !note) return app.toast('Please enter a cancellation reason.', 'warning');
         if (nextStatus === 'Confirmed' && flags.unverifiedUpi) {
           const ok = await app.confirmDialog({ title: 'Unverified UPI payment', message: 'Confirm this order anyway without verifying the UPI UTR?', confirmText: 'Confirm Anyway' });
@@ -2500,10 +2611,17 @@ export async function renderReturns(root, { app }) {
     return true;
   });
 
+  const ordersById = Object.fromEntries(state.cache.orders.map(o => [o.id, o]));
+  const ordersByNum = Object.fromEntries(state.cache.orders.filter(o => o.orderNumber).map(o => [o.orderNumber, o]));
+  const windowDays = state.store?.returnWindowDays || RETURN_WINDOW_DAYS;
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Returns &amp; Exchanges</h2><p>Stock is restored ONLY after item receipt, inspection &amp; resale approval (duplicate-protected).</p></div>
+      <div class="view-header-meta"><h2>Returns &amp; Exchanges</h2><p>Strict <strong>${windowDays}-day return policy</strong> from delivery date — items must be new, unused &amp; tags intact. Stock restores only after inspection.</p></div>
       <div class="btn-row"><button class="btn btn-secondary" id="ret-export">${icon('download', 15)} Export CSV</button></div>
+    </div>
+    <div class="alert alert-neutral text-xs mb-3">
+      <strong>Policy enforcement:</strong> Return/exchange &amp; cancel buttons are disabled after <strong>${windowDays} days</strong> from the order's delivery date. Only items inspected as <em>Resalable (Like New)</em> with original tags intact may be restocked.
     </div>
     <div class="panel">
       <div class="toolbar">
@@ -2515,19 +2633,29 @@ export async function renderReturns(root, { app }) {
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Request / Order</th><th>Type</th><th>Customer</th><th>Item</th><th>Condition</th><th>Restocked</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
+          <thead><tr><th>Request / Order</th><th>Type</th><th>Customer</th><th>Item</th><th>7-Day Window</th><th>Condition</th><th>Restocked</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${filtered.length ? filtered.map(r => `
+            ${filtered.length ? filtered.map(r => {
+              const linked = ordersById[r.orderId] || ordersByNum[r.orderNumber];
+              const rw = linked ? getReturnWindowInfo(linked, windowDays) : null;
+              const winHtml = !rw || !rw.delivered
+                ? `<span class="text-xs text-muted">—</span>`
+                : (rw.expired
+                  ? `<span class="badge badge-danger" style="font-size:10.5px">Past ${windowDays}d</span>`
+                  : `<span class="badge badge-success" style="font-size:10.5px">${rw.daysLeft}d left</span>`);
+              return `
               <tr>
                 <td><strong class="mono">${esc(r.orderNumber || r.orderId || r.id.slice(0,8))}</strong><div class="text-xs text-muted">${esc(fmtDate(r.createdAt || r.createdAtMs))}</div></td>
                 <td><span class="badge badge-dark">${esc(r.type || 'Return')}</span></td>
                 <td>${esc(r.customerName || '—')}</td>
                 <td class="text-sm">${esc(r.productTitle || 'Item')} (${esc(r.size || '—')}) × ${r.quantity || 1}</td>
+                <td>${winHtml}</td>
                 <td class="text-sm">${esc(r.itemCondition || 'Pending')}</td>
                 <td>${r.restocked ? '<span class="badge badge-success">Yes</span>' : '<span class="badge">No</span>'}</td>
                 <td><span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status || 'Requested')}</span></td>
                 <td class="text-right">${app.renderKebabTrigger(`ret:${r.id}`)}</td>
-              </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No return or exchange requests</strong></div></td></tr>`}
+              </tr>`;
+            }).join('') : `<tr><td colspan="9"><div class="empty-state"><strong>No return or exchange requests</strong></div></td></tr>`}
           </tbody>
         </table>
       </div>

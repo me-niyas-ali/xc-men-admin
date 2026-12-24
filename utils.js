@@ -37,7 +37,7 @@ export function isValidImageUrl(url) {
 export function money(amount, symbol = '₹') {
   const n = Number(amount || 0);
   const abs = Math.abs(n).toLocaleString('en-IN', {
-    minimumFractionDigits: n % 1 === 0 ? 0 : 2,
+    minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
   return `${n < 0 ? '-' : ''}${symbol}${abs}`;
@@ -124,6 +124,196 @@ export const COURIER_OPTIONS = ['Delhivery', 'DTDC', 'India Post', 'Local Delive
 export function isLocalDelivery(courier) {
   return String(courier || '').trim().toLowerCase() === 'local delivery';
 }
+
+export const RETURN_WINDOW_DAYS = 7;
+
+export function getReturnWindowInfo(order, windowDays = RETURN_WINDOW_DAYS) {
+  const days = Math.max(1, Number(windowDays || RETURN_WINDOW_DAYS));
+  const rawDelivered = order?.deliveredAt
+    || order?.shipment?.deliveredAt
+    || (order?.statusHistory || []).slice().reverse().find(h => String(h.status || '').toLowerCase() === 'delivered')?.at
+    || (order?.shipment?.events || []).slice().reverse().find(e => String(e.status || '').toLowerCase() === 'delivered')?.at
+    || null;
+  if (!rawDelivered) {
+    const isDelivered = String(order?.status || '').toLowerCase() === 'delivered';
+    return { delivered: isDelivered, deliveredDate: null, deadlineDate: null, expired: false, eligible: isDelivered, daysLeft: isDelivered ? days : null, windowDays: days };
+  }
+  const deliveredDate = rawDelivered instanceof Date
+    ? rawDelivered
+    : (typeof rawDelivered?.toDate === 'function' ? rawDelivered.toDate() : new Date(rawDelivered?.seconds ? rawDelivered.seconds * 1000 : rawDelivered));
+  if (isNaN(deliveredDate.getTime())) {
+    return { delivered: true, deliveredDate: null, deadlineDate: null, expired: false, eligible: true, daysLeft: days, windowDays: days };
+  }
+  const deadlineMs = deliveredDate.getTime() + days * 86400000;
+  const remainingMs = deadlineMs - Date.now();
+  const expired = remainingMs <= 0;
+  const daysLeft = expired ? 0 : Math.ceil(remainingMs / 86400000);
+  return {
+    delivered: true,
+    deliveredDate,
+    deadlineDate: new Date(deadlineMs),
+    expired,
+    eligible: !expired,
+    daysLeft,
+    windowDays: days
+  };
+}
+
+export function calcShippingFeeByState(stateName, store = {}) {
+  const home = String(store.homeState || 'Kerala').trim().toLowerCase();
+  const st = String(stateName || '').trim().toLowerCase();
+  const insideFee = Number(store.flatShippingFee ?? 99);
+  const outsideFee = Number(store.outsideKeralaShippingFee ?? 199);
+  if (!st || st === home || st.includes(home)) return insideFee;
+  return outsideFee;
+}
+
+export const PRESET_POLICIES = {
+  shipping: `{{storeName}} — Shipping Policy
+
+We ship orders across India to serviceable PIN codes.
+
+1. Dispatch Time
+• Orders are processed and dispatched within 24–48 business hours after confirmation (and UPI payment verification, where applicable).
+• Orders placed on Sundays or public holidays are processed on the next business day.
+
+2. Shipping Charges
+• Inside Kerala: {{currency}}99.00 flat shipping fee.
+• Outside Kerala (Rest of India): {{currency}}199.00 flat shipping fee.
+• Free shipping applies automatically when your order meets the store's active free-shipping threshold.
+
+3. Estimated Delivery Time
+• Inside Kerala: 2–4 business days after dispatch.
+• Outside Kerala: 4–7 business days after dispatch.
+• Delivery timelines may vary slightly during peak sale seasons, weather disruptions, or remote PIN code servicing.
+
+4. Order Tracking
+• Once dispatched, courier and tracking details are shared via WhatsApp / your account order page.
+• For local deliveries, our delivery partner will contact you directly prior to arrival.
+
+5. Failed Delivery & RTO
+• Please ensure your phone number and full delivery address with landmark and PIN code are accurate.
+• Orders returned to origin (RTO) due to repeated failed attempts or refusal may incur re-shipping charges.
+
+Need help? Contact {{storeName}} at {{supportEmail}} or {{supportPhone}}.`,
+
+  returns: `{{storeName}} — Returns Policy
+
+We follow a strict 7-day return policy from the date of delivery.
+
+1. Return Window
+• Return requests must be raised strictly within 7 calendar days from the date of delivery.
+• After 7 days from delivery, the return and cancel options are automatically disabled and no return requests will be accepted.
+
+2. Condition Requirements (Strictly Enforced)
+To qualify for a return, every item MUST be:
+• Brand new and completely unused / unworn.
+• Unwashed and free from stains, odour, perfume, or alterations.
+• With all original brand tags, price labels, and original packaging intact.
+
+3. Non-Returnable Items
+• Innerwear / Underwears and Socks cannot be returned for hygiene reasons unless delivered damaged or incorrect.
+• Clearance / final-sale items marked non-returnable at checkout.
+• Items that fail quality inspection (used, washed, damaged after delivery, or missing tags).
+
+4. How to Request a Return
+• Submit a return request from your order details page within 7 days of delivery with clear photos if the item is defective or incorrect.
+• Once approved, return pickup or self-ship instructions will be shared.
+• Stock restoration and refund approval happen only after the parcel is received and passes physical inspection.
+
+Questions? Reach us at {{supportEmail}} or {{supportPhone}}.`,
+
+  refunds: `{{storeName}} — Refunds Policy
+
+1. Eligibility & Inspection
+• Refunds apply to eligible cancellations and approved returns received within our strict 7-day return policy (new, unused, with all original tags intact).
+• Returned items are inspected upon arrival. Items showing signs of wear, washing, damage, or missing tags are not eligible for a refund.
+
+2. Refund Method & Timeline
+• Prepaid / UPI Orders: Refunded to the original payment method / customer UPI ID within 5–7 business days after inspection approval.
+• Cash on Delivery (COD) Orders: Refunded via UPI or bank transfer once valid account/UPI details are confirmed.
+• Shipping fees are non-refundable unless the return is due to a wrong, missing, or defective item sent by {{storeName}}.
+
+3. Partial Refunds & Adjustments
+• For partial cancellations or partial returns, the refund is calculated on the active item value after adjusting applicable coupon discounts.
+
+4. Proof of Refund
+• All manual refunds are recorded with an external bank / UPI transaction reference (UTR) for full transparency.
+
+For refund assistance, contact {{supportEmail}} or {{supportPhone}}.`,
+
+  exchanges: `{{storeName}} — Exchanges Policy
+
+1. Exchange Window
+• Exchange requests must be submitted strictly within 7 calendar days from the date of delivery.
+• After 7 days from delivery, exchange, return, and cancel requests are disabled.
+
+2. Eligibility Criteria
+• The item must be brand new, unused, unwashed, and returned with all original tags and packaging intact.
+• Exchanges are subject to size / colourway stock availability at the time of approval.
+
+3. Size & Colourway Exchanges
+• You may request a different size or another colourway of the same style code, subject to availability.
+• If your requested size or colourway is out of stock, you may choose an eligible store refund or alternate product of equal value.
+
+4. Processing Time
+• Once the original item is received and passes inspection, the replacement item is dispatched within 24–48 business hours.
+
+Need help picking the right size? Contact {{storeName}} at {{supportEmail}} or {{supportPhone}}.`,
+
+  privacy: `{{storeName}} — Privacy Policy
+
+{{storeName}} respects your privacy and is committed to protecting your personal information.
+
+1. Information We Collect
+• Contact and delivery details: Name, email address, phone/WhatsApp number, and shipping address.
+• Order details: Items purchased, sizes, colours, payment method, and UPI UTR reference (never your UPI PIN or bank password).
+• Support & review submissions you voluntarily provide.
+
+2. How We Use Your Information
+• To process, verify, pack, ship, and deliver your orders.
+• To send order confirmations, tracking updates, return status updates, and respond to support enquiries.
+• To prevent fraud, enforce our 7-day return policy, and improve our storefront experience.
+
+3. Data Security & Sharing
+• Authentication and database access are secured via Google Firebase Security Rules.
+• We never sell or rent your personal data to third parties. Information is shared only with delivery partners as required to fulfill your order.
+• Passwords and authentication credentials are never stored in plain text or visible to store staff.
+
+4. Your Rights & Contact
+• You may request correction or deletion of your account profile details by contacting us at {{supportEmail}} or {{supportPhone}}.`,
+
+  terms: `{{storeName}} — Terms & Conditions
+
+By accessing or placing an order on {{storeName}}, you agree to the following terms:
+
+1. Products & Pricing
+• All prices are displayed in {{currency}} and include applicable taxes unless stated otherwise.
+• We make every effort to display accurate product images, colours, and size charts; minor lighting or screen variations may occur.
+• We reserve the right to update prices, stock availability, and promotions without prior notice.
+
+2. Orders & Payments
+• We accept Cash on Delivery (COD) and Manual UPI payments (subject to availability).
+• Manual UPI orders are confirmed only after our team verifies the UTR/reference against our bank statement.
+• {{storeName}} reserves the right to cancel any order in case of pricing errors, suspected fraud, or stock unavailability (with a full refund if prepaid).
+
+3. Shipping & Delivery
+• Default shipping fees: {{currency}}99.00 inside Kerala and {{currency}}199.00 outside Kerala (free shipping thresholds apply when active).
+• Delivery timelines are estimates and begin after dispatch confirmation.
+
+4. Cancellations & Strict 7-Day Returns
+• Orders may only be cancelled prior to dispatch (or per active admin eligibility).
+• Returns and exchanges are strictly accepted within 7 calendar days from the date of delivery. Items must be new, unused, unwashed, and have all original tags and packaging intact. After 7 days, cancel and return actions are permanently disabled.
+
+5. Intellectual Property & Liability
+• All store branding, logos, photographs, and content belong to {{storeName}} and may not be reproduced without written permission.
+• To the fullest extent permitted by law, {{storeName}} is not liable for indirect or consequential damages beyond the order value.
+
+6. Governing Law
+• These terms are governed by the laws of India, subject to the jurisdiction of courts in Kerala.
+
+Contact: {{supportEmail}} · {{supportPhone}}`
+};
 
 export function fmtRelativeAge(val) {
   if (!val) return '';
