@@ -1,0 +1,302 @@
+rules_version = '2';
+
+// ============================================================================
+// XC MEN E-Commerce — Shared Firestore Security Rules
+// Project: us-fabi-store
+//
+// Security model:
+// 1. Public unauthenticated visitors may ONLY read:
+//    - settings/store, settings/homepage, settings/policies, settings/marketing
+//    - active categories, active brands, active shipping_zones
+//    - active products (IMPORTANT: costPrice and internal notes MUST be kept
+//      in private collection `product_private/{productId}` OR stripped before
+//      public read — see README.md "Public vs Private Product Projection"!)
+//    - approved reviews (status == 'approved')
+//    - EXACT coupon document reads by uppercase code (NO collection list!)
+// 2. Authenticated customers may read/update ONLY their own `users/{uid}`
+//    (cannot set admin/role fields), read ONLY their own orders/returns/
+//    notifications/support_tickets, and create valid reviews/orders/returns/
+//    tickets with strict field invariants.
+// 3. Administrators are authorized strictly via Firebase Auth Custom Claims
+//    OR an immutable-to-non-owners `admin_users/{uid}` document with
+//    `active == true`. Users CANNOT self-register as admin or change roles.
+// 4. Activity logs and inventory logs are append-only (create by authorized
+//    admin, NEVER update or delete from client).
+// 5. Critical multi-step operations (atomic checkout stock deduction,
+//    coupon usage increment, authoritative pricing/totals, server payment
+//    verification, refunds, notification dispatch, custom claim sync) should
+//    be executed via Cloud Functions (see README.md).
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helper Functions ----------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function adminDocPath() {
+      return /databases/$(database)/documents/admin_users/$(request.auth.uid);
+    }
+
+    function hasAdminDoc() {
+      return isSignedIn() && exists(adminDocPath());
+    }
+
+    function adminDoc() {
+      return get(adminDocPath()).data;
+    }
+
+    // Active admin check (supports Auth Custom Claims OR locked admin_users doc)
+    function isActiveAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'owner' ||
+        (hasAdminDoc() && adminDoc().active == true)
+      );
+    }
+
+    function isOwner() {
+      return isSignedIn() && (
+        request.auth.token.role == 'owner' ||
+        (hasAdminDoc() && adminDoc().active == true && adminDoc().role == 'owner')
+      );
+    }
+
+    function hasPermission(perm) {
+      return isOwner() || (
+        hasAdminDoc() &&
+        adminDoc().active == true &&
+        (
+          adminDoc().role == 'manager' && !(perm in ['manage_admins', 'manage_roles']) ||
+          (adminDoc().permissions is list && (perm in adminDoc().permissions || '*' in adminDoc().permissions))
+        )
+      );
+    }
+
+    function isSelf(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function unchanged(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == resource.data[field];
+    }
+
+    function validNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    // ---------- 1. Admin Users & RBAC ----------
+    // Only Owners can create, update, or delete admin accounts.
+    // An admin can read their own record so the app can inspect role/permissions.
+    match /admin_users/{uid} {
+      allow read: if isSelf(uid) || isOwner() || hasPermission('manage_admins');
+      allow create, update, delete: if isOwner();
+    }
+
+    // ---------- 2. Store Settings / CMS / Policies / Marketing ----------
+    match /settings/{docId} {
+      allow read: if docId in ['store', 'homepage', 'policies', 'marketing'] || isActiveAdmin();
+      allow write: if (
+        (docId == 'store' && hasPermission('settings')) ||
+        (docId == 'homepage' && hasPermission('homepage')) ||
+        (docId == 'policies' && hasPermission('policies')) ||
+        (docId == 'marketing' && hasPermission('marketing')) ||
+        isOwner()
+      );
+    }
+
+    // ---------- 3. Products & Private Cost Data ----------
+    // Public may read active products; admins with catalog/view permission read all.
+    // NOTE: Store sensitive costPrice / supplierId / internalNotes in
+    // `product_private/{productId}` for strict field-level isolation on Firestore,
+    // because Firestore rules evaluate per-document rather than per-field.
+    match /products/{productId} {
+      allow read: if resource.data.active == true || isActiveAdmin();
+      allow create: if hasPermission('catalog') &&
+        request.resource.data.title is string &&
+        request.resource.data.styleCode is string &&
+        validNonNegativeNumber(request.resource.data.price);
+      allow update: if hasPermission('catalog') || hasPermission('inventory');
+      allow delete: if hasPermission('catalog') && (isOwner() || hasPermission('delete_records'));
+    }
+
+    match /product_private/{productId} {
+      allow read: if isActiveAdmin();
+      allow write: if hasPermission('catalog') || hasPermission('inventory');
+    }
+
+    // ---------- 4. Categories & Brands ----------
+    match /categories/{catId} {
+      allow read: if resource.data.active == true || isActiveAdmin();
+      allow create, update: if hasPermission('catalog');
+      allow delete: if hasPermission('catalog');
+    }
+
+    match /brands/{brandId} {
+      allow read: if resource.data.active == true || isActiveAdmin();
+      allow create, update: if hasPermission('catalog');
+      allow delete: if hasPermission('catalog');
+    }
+
+    // ---------- 5. Shipping Zones ----------
+    match /shipping_zones/{zoneId} {
+      allow read: if resource.data.active == true || isActiveAdmin();
+      allow write: if hasPermission('settings') || hasPermission('shipping');
+    }
+
+    // ---------- 6. Coupons ----------
+    // CRITICAL: Public users may perform EXACT GET by uppercase code only.
+    // Public collection LIST queries are strictly denied to prevent scraping.
+    match /coupons/{code} {
+      allow get: if isActiveAdmin() || (
+        code == code.upper() &&
+        resource.data.active == true
+      );
+      allow list: if isActiveAdmin();
+      allow create, update, delete: if hasPermission('marketing');
+    }
+
+    // ---------- 7. Customer Profiles (`users`) ----------
+    // Customers can read/update only their own profile and cannot inject admin flags.
+    match /users/{uid} {
+      allow read: if isSelf(uid) || hasPermission('customers') || hasPermission('orders');
+      allow create: if isSelf(uid) &&
+        !('role' in request.resource.data) &&
+        !('isAdmin' in request.resource.data) &&
+        !('permissions' in request.resource.data);
+      allow update: if (
+        isSelf(uid) &&
+        unchanged('role') &&
+        unchanged('isAdmin') &&
+        unchanged('permissions') &&
+        unchanged('loyaltyPoints') &&
+        unchanged('totalSpent') &&
+        unchanged('totalOrders')
+      ) || hasPermission('customers');
+      allow delete: if isOwner();
+    }
+
+    // ---------- 8. Orders ----------
+    // Customers can read ONLY their own orders.
+    // Customers creating orders MUST start with status 'Pending' & paymentStatus 'Pending'/'Awaiting Verification'.
+    // Prefer Cloud Function `placeOrder` for authoritative price/stock/coupon verification.
+    match /orders/{orderId} {
+      allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        hasPermission('orders') || hasPermission('payments') || hasPermission('support');
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.paymentStatus in ['Pending', 'Awaiting Verification'] &&
+        request.resource.data.paymentVerified != true &&
+        validNonNegativeNumber(request.resource.data.total);
+      allow update: if (
+        // Authorized admin operational updates
+        hasPermission('orders') || hasPermission('payments') || hasPermission('shipping')
+      ) || (
+        // Customer may only request cancellation on own Pending order
+        isSignedIn() &&
+        resource.data.userId == request.auth.uid &&
+        resource.data.status == 'Pending' &&
+        unchanged('total') &&
+        unchanged('subtotal') &&
+        unchanged('items') &&
+        unchanged('paymentStatus') &&
+        unchanged('paymentVerified') &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['cancellationRequest', 'updatedAt'])
+      );
+      allow delete: if false; // Never delete financial order records from client
+    }
+
+    // ---------- 9. Returns & Exchanges ----------
+    match /returns/{returnId} {
+      allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        hasPermission('returns') || hasPermission('orders') || hasPermission('support');
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Requested' &&
+        request.resource.data.restocked != true;
+      allow update: if hasPermission('returns') || hasPermission('orders');
+      allow delete: if false;
+    }
+
+    // ---------- 10. Reviews (Moderated) ----------
+    match /reviews/{reviewId} {
+      allow read: if resource.data.status == 'approved' ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        hasPermission('reviews') || isActiveAdmin();
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5;
+      allow update: if hasPermission('reviews');
+      allow delete: if hasPermission('reviews') || isOwner();
+    }
+
+    // ---------- 11. Inventory Logs (Append-Only Audit) ----------
+    match /inventory_logs/{logId} {
+      allow read: if hasPermission('inventory') || hasPermission('reports') || isOwner();
+      allow create: if (hasPermission('inventory') || hasPermission('orders') || hasPermission('returns') || hasPermission('catalog')) &&
+        request.resource.data.adminId == request.auth.uid &&
+        request.resource.data.movementType in [
+          'PURCHASE_IN', 'MANUAL_IN', 'MANUAL_OUT',
+          'ORDER_DEDUCTION', 'ORDER_RESTOCK', 'RETURN_RESTOCK', 'STOCK_CORRECTION'
+        ];
+      allow update, delete: if false; // Strictly immutable
+    }
+
+    // ---------- 12. Suppliers & Purchase Orders (Admin Only) ----------
+    match /suppliers/{supplierId} {
+      allow read, create, update: if hasPermission('inventory') || hasPermission('catalog');
+      allow delete: if hasPermission('inventory') && isOwner();
+    }
+
+    match /purchase_orders/{poId} {
+      allow read, create, update: if hasPermission('inventory') || hasPermission('catalog');
+      allow delete: if isOwner() && resource.data.status == 'Draft';
+    }
+
+    // ---------- 13. Notifications ----------
+    match /notifications/{notifId} {
+      allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        hasPermission('notifications') || hasPermission('orders');
+      allow create: if isSignedIn() && (
+        request.resource.data.userId == request.auth.uid ||
+        hasPermission('notifications') || hasPermission('orders') || hasPermission('returns')
+      );
+      allow update: if (isSignedIn() && resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])) ||
+        hasPermission('notifications');
+      allow delete: if isOwner() || hasPermission('notifications');
+    }
+
+    // ---------- 14. Support Tickets ----------
+    match /support_tickets/{ticketId} {
+      allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        hasPermission('support') || hasPermission('orders');
+      allow create: if (isSignedIn() && request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Open') ||
+        hasPermission('support');
+      allow update: if hasPermission('support') || hasPermission('orders');
+      allow delete: if isOwner();
+    }
+
+    // ---------- 15. Activity Logs (Strictly Immutable Audit Trail) ----------
+    match /activity_logs/{logId} {
+      allow read: if isOwner() || hasPermission('audit_logs');
+      allow create: if isActiveAdmin() &&
+        request.resource.data.adminId == request.auth.uid;
+      allow update, delete: if false; // Never editable or deletable from client
+    }
+
+    // ---------- Default Deny ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

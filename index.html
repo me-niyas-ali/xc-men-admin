@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="description" content="XC MEN private e-commerce administration console for catalog, inventory, colourways, orders, payments, shipping, returns, marketing, and store configuration." />
+  <title>XC MEN — Admin Console</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141619'/%3E%3Crect x='2' y='2' width='60' height='60' rx='12' fill='none' stroke='%23b47b2b' stroke-width='2'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='24' fill='%23ffffff'%3EXC%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Global Boot Splash -->
+  <div id="boot-screen" class="boot-screen" role="status" aria-live="polite">
+    <div class="boot-mark">
+      <div class="brand-monogram">XC</div>
+      <div class="boot-spinner"></div>
+      <p class="boot-label">Connecting to Firebase…</p>
+    </div>
+  </div>
+
+  <!-- Authentication Gate (Sign In & Password Reset ONLY — no self-registration) -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-split">
+      <section class="auth-brand-panel" aria-hidden="true">
+        <div class="auth-brand-inner">
+          <div class="auth-brand-badge">
+            <span class="brand-monogram sm" data-brand-monogram>XC</span>
+            <span data-brand-name>XC MEN</span>
+          </div>
+          <h2 class="auth-brand-title">Operations &amp; Commerce Control Center</h2>
+          <p class="auth-brand-copy">
+            Real-time administration connected directly to your shared Cloud Firestore storefront backend.
+            Every catalog, pricing, colourway, stock, and policy update propagates instantly.
+          </p>
+          <div class="auth-capabilities">
+            <div class="auth-cap-item"><span>01</span> Role-based access enforced by Firestore Security Rules</div>
+            <div class="auth-cap-item"><span>02</span> Immutable stock movement &amp; admin audit trails</div>
+            <div class="auth-cap-item"><span>03</span> Style-code colourways, size SKUs &amp; Code 128 barcodes</div>
+            <div class="auth-cap-item"><span>04</span> Manual UPI verification, partial cancellations &amp; returns</div>
+          </div>
+        </div>
+        <div class="auth-brand-footer">
+          <span>Project: <code>us-fabi-store</code></span>
+          <span>Zero-Build ES Module Console</span>
+        </div>
+      </section>
+
+      <section class="auth-form-panel">
+        <div class="auth-card">
+          <div class="auth-card-mobile-brand">
+            <span class="brand-monogram sm" data-brand-monogram>XC</span>
+            <span data-brand-name>XC MEN</span>
+          </div>
+
+          <!-- Login Form -->
+          <div id="login-view">
+            <h1>Admin Sign In</h1>
+            <p class="auth-subtitle">Sign in with your authorized administrator credentials.</p>
+
+            <div id="auth-alert" class="alert alert-danger hidden" role="alert"></div>
+
+            <form id="login-form" novalidate>
+              <div class="field">
+                <label for="login-email">Email address</label>
+                <input id="login-email" type="email" autocomplete="username" placeholder="owner@xcmen.in" required />
+              </div>
+              <div class="field">
+                <div class="field-label-row">
+                  <label for="login-password">Password</label>
+                  <button type="button" id="show-reset-btn" class="link-btn">Forgot password?</button>
+                </div>
+                <div class="input-with-action">
+                  <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••" required />
+                  <button type="button" id="toggle-password-btn" class="input-action-btn" aria-label="Show password">Show</button>
+                </div>
+              </div>
+              <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block btn-lg">
+                Sign in to Console
+              </button>
+            </form>
+            <p class="auth-footnote">
+              Admin accounts cannot be self-registered. Access is provisioned exclusively by a Store Owner via <code>admin_users</code> / Firebase Auth claims.
+            </p>
+          </div>
+
+          <!-- Reset Password Form -->
+          <div id="reset-view" class="hidden">
+            <h1>Reset Password</h1>
+            <p class="auth-subtitle">Enter your admin email to receive a password reset link.</p>
+            <div id="reset-alert" class="alert hidden" role="alert"></div>
+            <form id="reset-form" novalidate>
+              <div class="field">
+                <label for="reset-email">Email address</label>
+                <input id="reset-email" type="email" autocomplete="email" placeholder="owner@xcmen.in" required />
+              </div>
+              <button type="submit" id="reset-submit-btn" class="btn btn-primary btn-block btn-lg">Send Reset Link</button>
+              <button type="button" id="back-to-login-btn" class="btn btn-ghost btn-block mt-2">Back to Sign In</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Unauthorized Access Gate -->
+  <div id="unauthorized-screen" class="unauthorized-screen hidden">
+    <div class="unauth-card">
+      <div class="unauth-icon" aria-hidden="true">!</div>
+      <h1>Access Not Authorized</h1>
+      <p id="unauth-reason" class="text-muted">
+        Your Firebase account is authenticated, but it does not have an active administrator record in <code>admin_users</code>.
+      </p>
+      <div class="unauth-meta">
+        <div><span>Signed in email</span><strong id="unauth-email">—</strong></div>
+        <div><span>Firebase UID</span><code id="unauth-uid">—</code></div>
+      </div>
+      <div class="unauth-note">
+        <strong>Owner Setup:</strong> To grant access, create document
+        <code>admin_users/{uid}</code> in Firebase Console with fields
+        <code>role: "owner"</code>, <code>active: true</code>, <code>email</code>, and <code>permissions: ["*"]</code>,
+        or run the Admin SDK bootstrap script documented in <code>README.md</code>.
+      </div>
+      <div class="btn-row mt-4">
+        <button type="button" id="unauth-retry-btn" class="btn btn-secondary">Recheck Access</button>
+        <button type="button" id="unauth-copy-uid-btn" class="btn btn-ghost">Copy UID</button>
+        <button type="button" id="unauth-signout-btn" class="btn btn-danger-outline">Sign Out</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Admin Application Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-header">
+        <a href="#dashboard" class="sidebar-brand">
+          <span class="brand-monogram sm" data-brand-monogram>XC</span>
+          <div class="sidebar-brand-text">
+            <strong data-brand-name>XC MEN</strong>
+            <span>Admin Console</span>
+          </div>
+        </a>
+        <button type="button" id="sidebar-close-btn" class="icon-btn sidebar-close" aria-label="Close navigation">×</button>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-profile-mini">
+          <div id="admin-avatar" class="admin-avatar">A</div>
+          <div class="admin-meta">
+            <strong id="admin-display-name">Admin</strong>
+            <span id="admin-role-label" class="role-chip-mini">owner</span>
+          </div>
+          <button type="button" id="signout-btn" class="icon-btn" title="Sign out" aria-label="Sign out"></button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="mobile-menu-btn" class="icon-btn mobile-menu-btn" aria-label="Open navigation menu"></button>
+          <div class="topbar-title-group">
+            <h1 id="page-title" class="page-title">Dashboard</h1>
+            <span id="page-subtitle" class="page-subtitle">Business overview &amp; storefront telemetry</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="quick-search-btn" class="quick-search-trigger" title="Quick jump (Ctrl+K)">
+            <span class="qs-icon"></span>
+            <span class="qs-label">Jump or search…</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+          <span id="sync-status" class="sync-pill" title="Firestore connection status">
+            <span class="sync-dot"></span>
+            <span class="sync-text">Live</span>
+          </span>
+          <button type="button" id="topbar-refresh-btn" class="icon-btn" title="Refresh active view" aria-label="Refresh data"></button>
+        </div>
+      </header>
+
+      <main id="view-root" class="view-root" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Quick Command Palette Modal -->
+  <div id="command-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Quick command palette">
+    <div class="command-box">
+      <div class="command-input-wrap">
+        <input id="command-input" type="text" placeholder="Jump to module, order ID, SKU, or product…" autocomplete="off" />
+        <button type="button" id="command-close-btn" class="btn btn-ghost btn-sm">Esc</button>
+      </div>
+      <div id="command-results" class="command-results"></div>
+    </div>
+  </div>
+
+  <!-- Reusable Dialog Modal Host -->
+  <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div id="modal-dialog" class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-title">Dialog</h2>
+          <p id="modal-subtitle" class="text-muted text-sm hidden"></p>
+        </div>
+        <button type="button" id="modal-close-btn" class="icon-btn" aria-label="Close modal">×</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Slide-Over Detail Drawer Host -->
+  <div id="drawer-overlay" class="drawer-overlay hidden" role="dialog" aria-modal="true">
+    <aside id="drawer-panel" class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h2 id="drawer-title">Details</h2>
+          <p id="drawer-subtitle" class="text-muted text-sm hidden"></p>
+        </div>
+        <button type="button" id="drawer-close-btn" class="icon-btn" aria-label="Close panel">×</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+      <div id="drawer-footer" class="drawer-footer hidden"></div>
+    </aside>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Dedicated Print Root (only visible during window.print()) -->
+  <div id="print-root" class="print-root" aria-hidden="true"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

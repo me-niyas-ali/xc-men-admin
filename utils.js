@@ -1,0 +1,440 @@
+// ============================================================================
+// XC MEN Admin Console — Pure JS Utilities
+// Escaping, Formatting, Icons, Code 128B Barcode SVG, RFC-4180 CSV,
+// Responsive Pure-SVG Charts, WhatsApp Template Engine, Print Documents.
+// ============================================================================
+
+// ---------- Security Escaping ----------
+export function esc(val) {
+  if (val === null || val === undefined) return '';
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function safeUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (/^(https?:\/\/|data:image\/|\/)/i.test(s)) return s;
+  return '';
+}
+
+export function isValidImageUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s);
+  }
+}
+
+// ---------- Formatting ----------
+export function money(amount, symbol = '₹') {
+  const n = Number(amount || 0);
+  const abs = Math.abs(n).toLocaleString('en-IN', {
+    minimumFractionDigits: n % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2
+  });
+  return `${n < 0 ? '-' : ''}${symbol}${abs}`;
+}
+
+export function fmtNum(n) {
+  return Number(n || 0).toLocaleString('en-IN');
+}
+
+export function fmtDate(val, includeTime = false) {
+  if (!val) return '—';
+  const d = val instanceof Date ? val : (typeof val?.toDate === 'function' ? val.toDate() : new Date(val?.seconds ? val.seconds * 1000 : val));
+  if (isNaN(d.getTime())) return '—';
+  const opts = includeTime
+    ? { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }
+    : { day: '2-digit', month: 'short', year: 'numeric' };
+  return d.toLocaleString('en-IN', opts);
+}
+
+export function toInputDate(val) {
+  if (!val) return '';
+  const d = val instanceof Date ? val : (typeof val?.toDate === 'function' ? val.toDate() : new Date(val?.seconds ? val.seconds * 1000 : val));
+  if (isNaN(d.getTime())) return '';
+  const pad = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function slugify(text) {
+  return String(text || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+export function generateSku(styleCode, colour, size) {
+  const st = String(styleCode || 'XC000').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'XC000';
+  const co = String(colour || 'STD').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'STD';
+  const sz = String(size || 'FS').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'FS';
+  return `XC-${st}-${co}-${sz}`;
+}
+
+export function generateOrderId() {
+  const d = new Date();
+  const y = String(d.getFullYear()).slice(-2);
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `XC${y}${m}${day}-${rand}`;
+}
+
+export function renderTemplate(tpl, vars = {}) {
+  return String(tpl || '').replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? '');
+}
+
+export function whatsappLink(phone, message) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const full = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${full}?text=${encodeURIComponent(message || '')}`;
+}
+
+export function debounce(fn, ms = 220) {
+  let t;
+  return (...args) => {
+    clearTimeout(t);
+    t = setTimeout(() => fn(...args), ms);
+  };
+}
+
+export function badgeClassForStatus(status) {
+  const s = String(status || '').toLowerCase();
+  if (['delivered', 'completed', 'approved', 'verified', 'active', 'received', 'resolved', 'paid'].includes(s)) return 'badge-success';
+  if (['pending', 'requested', 'awaiting verification', 'partially received', 'waiting for customer', 'inspection', 'processing', 'ordered', 'low stock'].includes(s)) return 'badge-warning';
+  if (['cancelled', 'rejected', 'out of stock', 'failed', 'inactive', 'closed'].includes(s)) return 'badge-danger';
+  if (['confirmed', 'shipped', 'return in transit', 'exchange processing', 'refund processing', 'in progress', 'open'].includes(s)) return 'badge-info';
+  return '';
+}
+
+// ---------- Size System Presets ----------
+export const SIZE_SYSTEMS = {
+  Alpha: ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
+  Waist: ['28', '30', '32', '34', '36', '38', '40'],
+  Numeric: ['38', '39', '40', '42', '44', '46'],
+  'Free Size': ['FS'],
+  Custom: []
+};
+
+// ---------- Crisp Inline SVG Icons ----------
+const ICON_PATHS = {
+  dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>',
+  box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.12-.29-.29-.44-.65-.44-1.12a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/>',
+  barcode: '<path d="M3 5v14"/><path d="M8 5v14"/><path d="M12 5v14"/><path d="M17 5v14"/><path d="M21 5v14"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  tag: '<path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/>',
+  warehouse: '<path d="M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35Z"/><path d="M6 18h12"/><path d="M6 14h12"/>',
+  truck: '<path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/>',
+  bag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+  card: '<rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/>',
+  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  percent: '<line x1="19" x2="5" y1="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
+  sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  layout: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>',
+  file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/>',
+  star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  chart: '<line x1="18" x2="18" y1="20" y2="10"/><line x1="12" x2="12" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="14"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  menu: '<line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/>',
+  mapPin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  building: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M16 6h.01"/><path d="M12 6h.01"/><path d="M12 10h.01"/><path d="M12 14h.01"/><path d="M16 10h.01"/><path d="M16 14h.01"/><path d="M8 10h.01"/><path d="M8 14h.01"/>',
+  clipboard: '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+  arrowUp: '<path d="m18 15-6-6-6 6"/>',
+  arrowDown: '<path d="m6 9 6 6 6-6"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
+};
+
+export function icon(name, size = 16) {
+  const path = ICON_PATHS[name] || ICON_PATHS.box;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
+// ---------- RFC-4180 CSV Parser & Generator ----------
+export function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let inQuotes = false;
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') { cur += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { cur += ch; }
+    } else {
+      if (ch === '"') { inQuotes = true; }
+      else if (ch === ',') { row.push(cur.trim()); cur = ''; }
+      else if (ch === '\n' || (ch === '\r' && next === '\n')) {
+        row.push(cur.trim());
+        if (row.some(c => c !== '')) rows.push(row);
+        row = []; cur = '';
+        if (ch === '\r') i++;
+      } else if (ch === '\r') {
+        row.push(cur.trim());
+        if (row.some(c => c !== '')) rows.push(row);
+        row = []; cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+  }
+  row.push(cur.trim());
+  if (row.some(c => c !== '')) rows.push(row);
+  if (!rows.length) return { headers: [], records: [] };
+  const headers = rows[0].map(h => h.trim());
+  const records = rows.slice(1).map((vals, idx) => {
+    const obj = { __rowNumber: idx + 2 };
+    headers.forEach((h, i) => { obj[h] = vals[i] ?? ''; });
+    return obj;
+  });
+  return { headers, records };
+}
+
+export function toCsv(headers, rows) {
+  const escapeCell = (v) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  return [
+    headers.map(escapeCell).join(','),
+    ...rows.map(r => headers.map(h => escapeCell(r[h])).join(','))
+  ].join('\r\n');
+}
+
+export function downloadCsv(filename, headers, rows) {
+  const csv = '\uFEFF' + toCsv(headers, rows);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---------- Real Scannable Code 128B Barcode SVG Generator ----------
+// Standard ISO/IEC 15417 Code 128 subset B patterns (107 entries: 0..106)
+const CODE128_PATTERNS = [
+  '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+  '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+  '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+  '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+  '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+  '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+  '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+  '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+  '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+  '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+  '114131','311141','411131','211412','211214','211232','2331112'
+];
+
+export function renderCode128Svg(value, height = 46) {
+  const clean = String(value || 'XC-000').replace(/[^\x20-\x7E]/g, '') || 'XC-000';
+  const codes = [104]; // Start Code B
+  let checksum = 104;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean.charCodeAt(i) - 32;
+    codes.push(c);
+    checksum += c * (i + 1);
+  }
+  codes.push(checksum % 103);
+  codes.push(106); // Stop
+
+  const bars = [];
+  let x = 10; // Quiet zone
+  for (const code of codes) {
+    const pat = CODE128_PATTERNS[code];
+    for (let i = 0; i < pat.length; i++) {
+      const w = Number(pat[i]) * 2;
+      if (i % 2 === 0) bars.push(`<rect x="${x}" y="0" width="${w}" height="${height}" fill="#141619"/>`);
+      x += w;
+    }
+  }
+  const totalW = x + 10;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${height + 16}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Barcode ${esc(clean)}">${bars.join('')}<text x="${totalW / 2}" y="${height + 12}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#141619">${esc(clean)}</text></svg>`;
+}
+
+// ---------- Responsive Pure-SVG Charts ----------
+export function renderLineChartSvg(points, { valuePrefix = '', color = '#141619', areaColor = 'rgba(180,123,43,0.14)' } = {}) {
+  if (!points || !points.length) {
+    return `<div class="empty-state" style="padding:28px"><p>No trend data in selected date range.</p></div>`;
+  }
+  const W = 560, H = 200, padL = 48, padR = 14, padT = 16, padB = 30;
+  const maxVal = Math.max(1, ...points.map(p => Number(p.value || 0)));
+  const niceMax = Math.ceil(maxVal / Math.pow(10, Math.floor(Math.log10(maxVal)) || 1)) * Math.pow(10, Math.floor(Math.log10(maxVal)) || 1);
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const stepX = points.length > 1 ? plotW / (points.length - 1) : 0;
+
+  const coords = points.map((p, i) => {
+    const x = points.length > 1 ? padL + i * stepX : padL + plotW / 2;
+    const y = padT + plotH - (Number(p.value || 0) / niceMax) * plotH;
+    return { x, y, ...p };
+  });
+
+  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map(f => {
+    const y = padT + plotH - f * plotH;
+    const val = Math.round(niceMax * f);
+    const label = val >= 1000 ? `${(val / 1000).toFixed(val >= 10000 ? 0 : 1)}k` : String(val);
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#ecece6" stroke-width="1"/>
+            <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#767d87" font-family="JetBrains Mono, monospace">${esc(valuePrefix)}${label}</text>`;
+  }).join('');
+
+  const labelStep = Math.max(1, Math.ceil(points.length / 7));
+  const xLabels = coords.filter((_, i) => i % labelStep === 0 || i === coords.length - 1)
+    .map(c => `<text x="${c.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#767d87">${esc(c.label)}</text>`).join('');
+
+  const dots = coords.length <= 32
+    ? coords.map(c => `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.2" fill="#fff" stroke="${color}" stroke-width="1.8"><title>${esc(c.label)}: ${esc(valuePrefix)}${fmtNum(c.value)}</title></circle>`).join('')
+    : '';
+
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+    ${gridLines}
+    <path d="${areaPath}" fill="${areaColor}"/>
+    <path d="${linePath}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    ${dots}
+    ${xLabels}
+  </svg>`;
+}
+
+export function renderBarChartSvg(points, { color = '#b47b2b' } = {}) {
+  if (!points || !points.length) {
+    return `<div class="empty-state" style="padding:28px"><p>No data available.</p></div>`;
+  }
+  const W = 560, H = 190, padL = 34, padR = 12, padT = 14, padB = 30;
+  const maxVal = Math.max(1, ...points.map(p => Number(p.value || 0)));
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const slot = plotW / points.length;
+  const barW = Math.max(4, Math.min(28, slot * 0.62));
+  const labelStep = Math.max(1, Math.ceil(points.length / 8));
+
+  const grid = [0, 0.5, 1].map(f => {
+    const y = padT + plotH - f * plotH;
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#ecece6"/>
+            <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="#767d87">${Math.round(maxVal * f)}</text>`;
+  }).join('');
+
+  const bars = points.map((p, i) => {
+    const h = (Number(p.value || 0) / maxVal) * plotH;
+    const x = padL + i * slot + (slot - barW) / 2;
+    const y = padT + plotH - h;
+    const lbl = (i % labelStep === 0 || i === points.length - 1)
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#767d87">${esc(p.label)}</text>` : '';
+    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="3" fill="${color}"><title>${esc(p.label)}: ${fmtNum(p.value)}</title></rect>${lbl}`;
+  }).join('');
+
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${grid}${bars}</svg>`;
+}
+
+export function renderDonutSvg(segments) {
+  const total = segments.reduce((s, x) => s + Math.max(0, Number(x.value || 0)), 0);
+  const r = 54, cx = 70, cy = 70, circ = 2 * Math.PI * r;
+  if (!total) {
+    return `<svg width="140" height="140" viewBox="0 0 140 140"><circle cx="70" cy="70" r="54" fill="none" stroke="#ecece6" stroke-width="18"/><text x="70" y="74" text-anchor="middle" font-size="12" fill="#767d87">No data</text></svg>`;
+  }
+  let offset = 0;
+  const arcs = segments.filter(s => s.value > 0).map(seg => {
+    const len = (seg.value / total) * circ;
+    const out = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${seg.color}" stroke-width="18" stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"><title>${esc(seg.label)}: ${fmtNum(seg.value)}</title></circle>`;
+    offset += len;
+    return out;
+  }).join('');
+  return `<svg width="140" height="140" viewBox="0 0 140 140">${arcs}<text x="70" y="68" text-anchor="middle" font-size="11" fill="#767d87">Total</text><text x="70" y="84" text-anchor="middle" font-size="14" font-weight="700" fill="#141619">${fmtNum(total)}</text></svg>`;
+}
+
+export function renderRankBars(items, { valueFormatter = fmtNum, barClass = '' } = {}) {
+  if (!items || !items.length) return `<p class="text-muted text-sm" style="margin:8px 0">No data recorded yet.</p>`;
+  const max = Math.max(1, ...items.map(i => Number(i.value || 0)));
+  return `<div class="bar-list">${items.map(i => `
+    <div class="bar-row">
+      <div class="bar-row-head">
+        <span class="truncate">${esc(i.label)}</span>
+        <strong class="tabular">${esc(valueFormatter(i.value))}</strong>
+      </div>
+      <div class="bar-track"><div class="bar-fill ${barClass}" style="width:${Math.max(3, (Number(i.value || 0) / max) * 100).toFixed(1)}%"></div></div>
+    </div>`).join('')}</div>`;
+}
+
+// ---------- Print Trigger Helper ----------
+export function triggerPrintHtml(html) {
+  const root = document.getElementById('print-root');
+  if (!root) return;
+  root.innerHTML = html;
+  window.print();
+}
+
+// ---------- Date Range Helper ----------
+export function computeDateRange(preset, customStart = '', customEnd = '') {
+  const now = new Date();
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+  const endOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+
+  if (preset === 'today') return { start: startOfDay(now), end: endOfDay(now), label: 'Today' };
+  if (preset === 'yesterday') {
+    const y = new Date(now); y.setDate(y.getDate() - 1);
+    return { start: startOfDay(y), end: endOfDay(y), label: 'Yesterday' };
+  }
+  if (preset === '7d') {
+    const s = new Date(now); s.setDate(s.getDate() - 6);
+    return { start: startOfDay(s), end: endOfDay(now), label: 'Last 7 days' };
+  }
+  if (preset === '30d') {
+    const s = new Date(now); s.setDate(s.getDate() - 29);
+    return { start: startOfDay(s), end: endOfDay(now), label: 'Last 30 days' };
+  }
+  if (preset === 'this_month') {
+    return { start: new Date(now.getFullYear(), now.getMonth(), 1), end: endOfDay(now), label: 'This month' };
+  }
+  if (preset === 'last_month') {
+    const s = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const e = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+    return { start: s, end: e, label: 'Last month' };
+  }
+  if (preset === 'custom' && customStart && customEnd) {
+    return {
+      start: startOfDay(new Date(customStart + 'T00:00:00')),
+      end: endOfDay(new Date(customEnd + 'T00:00:00')),
+      label: `${customStart} to ${customEnd}`
+    };
+  }
+  return { start: null, end: null, label: 'All time' };
+}
