@@ -371,14 +371,22 @@ export async function renderHomepage(root, { app }) {
     </div>
     <div id="hp-draft-slot"></div>
 
-    <!-- Live Storefront Preview -->
+    <!-- Live Storefront Preview (1:1 match with XC Men Storefront) -->
     <div class="panel mb-3">
       <div class="panel-header">
         <h3>${icon('eye', 15)} Live Storefront Preview</h3>
-        <span class="text-xs text-muted">Updates automatically as you edit every element below</span>
+        <div class="hp-preview-toolbar">
+          <span class="text-xs text-muted">Syncs live as you edit</span>
+          <div class="hp-vp-toggle" role="group" aria-label="Preview viewport">
+            <button type="button" class="hp-vp-btn active" data-hpvp="desktop">Desktop</button>
+            <button type="button" class="hp-vp-btn" data-hpvp="mobile">Mobile</button>
+          </div>
+        </div>
       </div>
       <div class="panel-body">
-        <div id="hp-live-preview" class="hp-preview-frame"></div>
+        <div class="hp-preview-stage">
+          <div id="hp-live-preview" class="hp-preview-frame"></div>
+        </div>
       </div>
     </div>
 
@@ -444,128 +452,256 @@ export async function renderHomepage(root, { app }) {
     </div>
   `;
 
-  let annTimer = null;
-  let annIdx = 0;
-  let annPaused = false;
-  const clearAnnTimer = () => { if (annTimer) { clearInterval(annTimer); annTimer = null; } };
+  let heroSlideTimer = null;
+  let heroSlideIdx = 0;
+  let previewViewport = 'desktop';
+  const clearHeroTimer = () => { if (heroSlideTimer) { clearInterval(heroSlideTimer); heroSlideTimer = null; } };
+
+  const catInitial = (name = '') => String(name || 'X').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
+
+  root.querySelectorAll('[data-hpvp]').forEach(btn => {
+    btn.onclick = () => {
+      previewViewport = btn.dataset.hpvp;
+      root.querySelectorAll('[data-hpvp]').forEach(b => b.classList.toggle('active', b.dataset.hpvp === previewViewport));
+      const frame = root.querySelector('#hp-live-preview');
+      frame?.classList.toggle('is-mobile', previewViewport === 'mobile');
+    };
+  });
 
   const renderPreview = () => {
-    clearAnnTimer();
+    clearHeroTimer();
     const pv = root.querySelector('#hp-live-preview');
     if (!pv) return;
-    const activeAnns = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim());
-    const annDur = Math.max(2, Number(root.querySelector('#hp-ann-dur').value || 4));
-    if (annIdx >= activeAnns.length) annIdx = 0;
+    pv.classList.toggle('is-mobile', previewViewport === 'mobile');
+
+    const activeAnns = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim()).map(a => String(a.text).trim());
     const heroActive = root.querySelector('#hp-hero-act').checked;
     const eye = root.querySelector('#hp-h-eye').value.trim();
-    const head = root.querySelector('#hp-h-head').value.trim() || 'Headline Preview';
+    const head = root.querySelector('#hp-h-head').value.trim() || 'Essentials Built For Everyday';
     const sub = root.querySelector('#hp-h-sub').value.trim();
     const hImg = safeUrl(root.querySelector('#hp-h-img').value.trim());
-    const ctaT = root.querySelector('#hp-h-ctat').value.trim();
+    const ctaT = root.querySelector('#hp-h-ctat').value.trim() || 'Shop Now';
     const activeBans = (hp.banners || []).filter(b => b.active !== false);
     const featCatIds = [...root.querySelectorAll('[data-fcat]:checked')].map(el => el.dataset.fcat);
-    const featCats = state.cache.categories.filter(c => featCatIds.includes(c.id));
+    const allCats = (state.cache.categories || []).filter(c => c.active !== false);
+    const featCats = featCatIds.length ? allCats.filter(c => featCatIds.includes(c.id)) : allCats;
     const sampleProds = (state.cache.products || []).filter(p => p.active !== false);
+    const fallbackProd = sampleProds.find(p => p.featured && (p.images || []).length) || sampleProds.find(p => (p.images || []).length) || sampleProds[0] || null;
 
-    const sectionsHtml = [['trending', 'Trending'], ['newArrivals', 'New Arrivals'], ['bestsellers', 'Bestsellers']].map(([k, lbl]) => {
-      const visible = root.querySelector(`[data-sec-v="${k}"]`).checked;
+    // Build Hero + Banners slides just like xc-men-store
+    const slides = [];
+    if (heroActive) {
+      slides.push({
+        badge: eye || 'New In',
+        tag: 'XC STUDIO',
+        headline: head,
+        subheadline: sub,
+        imageUrl: hImg || safeUrl((fallbackProd?.images || [])[0] || ''),
+        ctaText: ctaT,
+        featuredProd: fallbackProd
+      });
+    }
+    activeBans.forEach((b, idx) => {
+      const refProd = sampleProds[(idx + 1) % Math.max(1, sampleProds.length)] || fallbackProd;
+      slides.push({
+        badge: 'Featured',
+        tag: `DROP 0${idx + 1}`,
+        headline: b.heading || 'Season Edit',
+        subheadline: b.description || 'Explore curated picks for everyday wear.',
+        imageUrl: safeUrl(b.imageUrl || '') || safeUrl((refProd?.images || [])[0] || ''),
+        ctaText: b.ctaText || 'Explore',
+        featuredProd: refProd
+      });
+    });
+    if (heroSlideIdx >= slides.length) heroSlideIdx = 0;
+
+    // Infinite marquee HTML matching storefront
+    const marqueeHtml = activeAnns.length ? (() => {
+      const rep = [];
+      while (rep.length < Math.max(4, activeAnns.length * 2)) rep.push(...activeAnns);
+      const track = [...rep, ...rep].map(t => `<span>${esc(t)}</span><span class="hp-prev-marquee-dot">·</span>`).join('');
+      return `<div class="hp-prev-marquee" title="Hover to pause marquee"><div class="hp-prev-marquee-track">${track}</div></div>`;
+    })() : `<div class="hp-prev-ann-empty">Announcement marquee hidden (no active messages)</div>`;
+
+    // Product shelf sections matching storefront order
+    const sectionsOrder = [['trending', 'Trending Now', 'New In'], ['bestsellers', 'Best Selling', 'Best Seller'], ['newArrivals', 'New Arrivals', 'New In']];
+    const sectionsHtml = sectionsOrder.map(([k, lbl, pillLabel]) => {
+      const visible = root.querySelector(`[data-sec-v="${k}"]`)?.checked;
       if (!visible) return '';
-      const heading = root.querySelector(`[data-sec-h="${k}"]`).value.trim() || lbl;
-      const limit = Number(root.querySelector(`[data-sec-l="${k}"]`).value || 8);
+      const heading = root.querySelector(`[data-sec-h="${k}"]`)?.value.trim() || lbl;
+      const limit = Number(root.querySelector(`[data-sec-l="${k}"]`)?.value || 8);
       const cards = sampleProds.slice(0, Math.min(4, limit));
-      return `<div class="hp-prev-section">
-        <div class="hp-prev-sec-head"><strong>${esc(heading)}</strong><span>Showing up to ${limit} product(s)</span></div>
-        <div class="hp-prev-prod-grid">
-          ${cards.length ? cards.map(p => {
-            const img = safeUrl(p.images?.[0] || '');
-            return `<div class="hp-prev-prod-card">
-              <div class="hp-prev-prod-img" style="${img ? `background-image:url('${esc(img)}')` : ''}"></div>
-              <div class="hp-prev-prod-meta"><div class="fw-600 truncate" title="${esc(p.title)}">${esc(p.title)}</div><div class="text-muted tabular">${esc(fmtMoney(p.price || 0))}</div></div>
-            </div>`;
-          }).join('') : [1, 2, 3, 4].map(n => `<div class="hp-prev-prod-card"><div class="hp-prev-prod-img"></div><div class="hp-prev-prod-meta"><div class="text-muted">Sample Item ${n}</div></div></div>`).join('')}
-        </div>
-      </div>`;
+      return `
+        <div class="hp-prev-section">
+          <div class="hp-prev-sec-head">
+            <div class="hp-prev-sec-title">
+              <strong>${esc(heading)}</strong>
+              <span class="hp-prev-see-all">See all ›</span>
+            </div>
+            <div class="hp-prev-arrows"><span>‹</span><span>›</span></div>
+          </div>
+          <div class="hp-prev-prod-grid">
+            ${cards.length ? cards.map(p => {
+              const img = safeUrl(p.images?.[0] || '');
+              return `<div class="hp-prev-prod-card">
+                <div class="hp-prev-prod-img" style="${img ? `background-image:url('${esc(img)}')` : ''}">
+                  <span class="hp-prev-card-pill">${p.featured ? 'Best Seller' : pillLabel}</span>
+                </div>
+                <span class="hp-prev-heart">♡</span>
+                <div class="hp-prev-prod-meta">
+                  <div class="hp-prev-prod-info">
+                    <div class="t truncate" title="${esc(p.title)}">${esc(p.title)}</div>
+                    <div class="p tabular">${esc(fmtMoney(p.price || 0))}</div>
+                  </div>
+                  <span class="hp-prev-qadd">+</span>
+                </div>
+              </div>`;
+            }).join('') : [1, 2, 3, 4].map(n => `<div class="hp-prev-prod-card"><div class="hp-prev-prod-img"><span class="hp-prev-card-pill">${pillLabel}</span></div><span class="hp-prev-heart">♡</span><div class="hp-prev-prod-meta"><div class="hp-prev-prod-info"><div class="t">Sample Item ${n}</div><div class="p tabular">₹1,499.00</div></div><span class="hp-prev-qadd">+</span></div></div>`).join('')}
+          </div>
+        </div>`;
     }).join('');
 
-    const annHtml = activeAnns.length ? `
-      <div class="hp-ann-carousel" id="hp-ann-carousel" title="Hover to pause · ${annDur}s rotation">
-        ${activeAnns.length > 1 ? `<button type="button" class="hp-ann-arrow prev" id="hp-ann-prev" aria-label="Previous announcement">‹</button>` : ''}
-        <div class="hp-ann-track" id="hp-ann-track">
-          ${activeAnns.map(a => `<div class="hp-ann-slide">${esc(a.text)}</div>`).join('')}
-        </div>
-        ${activeAnns.length > 1 ? `<button type="button" class="hp-ann-arrow next" id="hp-ann-next" aria-label="Next announcement">›</button>` : ''}
-        ${activeAnns.length > 1 ? `<div class="hp-ann-dots">${activeAnns.map((_, i) => `<button type="button" class="hp-ann-dot ${i === annIdx ? 'active' : ''}" data-ann-dot="${i}" aria-label="Slide ${i + 1}"></button>`).join('')}</div>` : ''}
-      </div>` : `<div class="hp-prev-ann" style="background:#ecece6;color:#777">Announcement bar hidden (no active messages)</div>`;
+    // Prices Under dark cards
+    const priceTiers = [
+      { label: allCats[0]?.name || 'Shirts', max: 999, prod: sampleProds.find(p => p.categoryId === allCats[0]?.id) || sampleProds[0] },
+      { label: allCats[1]?.name || 'T-shirts', max: 1999, prod: sampleProds.find(p => p.categoryId === allCats[1]?.id) || sampleProds[1] || sampleProds[0] },
+      { label: allCats[2]?.name || 'Pants', max: 2999, prod: sampleProds.find(p => p.categoryId === allCats[2]?.id) || sampleProds[2] || sampleProds[0] },
+      { label: 'All Menswear', max: 4999, prod: sampleProds[3] || sampleProds[0] }
+    ];
+
+    const curSlide = slides[heroSlideIdx] || null;
+    const fp = curSlide?.featuredProd;
+    const fpImg = fp ? safeUrl((fp.images || [])[0] || '') : '';
+    const store = app.state.store || {};
+    const freeAt = Number(store.freeShippingThreshold ?? 1499);
+    const retDays = Number(store.returnWindowDays ?? 7);
 
     pv.innerHTML = `
       <div class="hp-prev-chrome">
         <span class="hp-prev-dots"><span></span><span></span><span></span></span>
-        <span>${esc(app.storeName())} — Storefront Preview</span>
-        <span>${activeAnns.length} ann · ${activeBans.length} banner(s) · ${featCats.length} cat(s)</span>
+        <span class="truncate">${esc(app.storeName())} — Live Storefront Preview (${previewViewport === 'mobile' ? '375px Mobile' : 'Desktop'})</span>
+        <span>${activeAnns.length} ann · ${slides.length} slide(s) · ${featCats.length} cat(s)</span>
       </div>
-      ${annHtml}
+
       <div class="hp-prev-nav">
         <span class="hp-prev-brand">${esc(app.storeName())}</span>
-        <div class="hp-prev-links"><span>Shop</span><span>New</span><span>Categories</span><span>Track</span></div>
+        <div class="hp-prev-links">
+          <span class="hp-prev-link active">Home</span>
+          <span class="hp-prev-link">Categories</span>
+          <span class="hp-prev-link">Wishlist</span>
+          <span class="hp-prev-link">Account</span>
+        </div>
+        <div class="hp-prev-hdr-right">
+          <span class="hp-prev-search-pill">⌕ <span>Search styles...</span></span>
+          <span class="hp-prev-icon-sq hp-prev-wish-mob">♡</span>
+          <span class="hp-prev-icon-sq">Bag<span class="hp-prev-bag-badge">2</span></span>
+        </div>
       </div>
-      ${heroActive ? `
-        <div class="hp-prev-hero" style="${hImg ? `background-image:url('${esc(hImg)}')` : ''}">
-          <div class="hp-prev-hero-scrim"></div>
-          <div class="hp-prev-hero-content">
-            ${eye ? `<div class="hp-prev-eye">${esc(eye)}</div>` : ''}
-            <h4>${esc(head)}</h4>
-            ${sub ? `<p>${esc(sub)}</p>` : ''}
-            ${ctaT ? `<span class="hp-prev-cta">${esc(ctaT)}</span>` : ''}
-          </div>
-        </div>` : `<div class="hp-prev-section text-center text-muted text-xs">Hero section is turned OFF</div>`}
-      ${activeBans.length ? `
+
+      ${marqueeHtml}
+
+      <div class="hp-prev-body">
+        <div class="hp-prev-mob-search">
+          <span>⌕ Search for brands, styles...</span>
+          <span class="hp-prev-mob-filter">☰</span>
+        </div>
+
+        ${curSlide ? `
+          <div class="hp-prev-hero ${curSlide.imageUrl ? '' : 'no-img'}">
+            ${curSlide.imageUrl ? `<img class="hp-prev-hero-img" src="${esc(curSlide.imageUrl)}" alt="${esc(curSlide.headline)}" /><div class="hp-prev-hero-scrim"></div>` : ''}
+            <div class="hp-prev-hero-content">
+              <div class="hp-prev-hero-pills">
+                <span class="hp-prev-eye">${esc(curSlide.badge)}</span>
+                <span class="hp-prev-tag">${esc(curSlide.tag)}</span>
+              </div>
+              <h4>${esc(curSlide.headline)}</h4>
+              ${curSlide.subheadline ? `<p>${esc(curSlide.subheadline)}</p>` : ''}
+              <div class="hp-prev-hero-actions">
+                <span class="hp-prev-cta">${esc(curSlide.ctaText)} →</span>
+                ${fp ? `<span class="hp-prev-cta-sec">View Look</span>` : ''}
+              </div>
+            </div>
+            ${fp ? `
+              <div class="hp-prev-hero-float">
+                ${fpImg ? `<img src="${esc(fpImg)}" alt="${esc(fp.title)}" />` : ''}
+                <div style="min-width:0">
+                  <small>Featured Pick</small>
+                  <strong class="truncate">${esc(fp.title)}</strong>
+                  <strong class="tabular">${esc(fmtMoney(fp.price || 0))}</strong>
+                </div>
+              </div>` : ''}
+            ${slides.length > 1 ? `
+              <div class="hp-prev-hero-ctrl">
+                ${slides.map((_, i) => `<button type="button" class="hp-prev-hdot ${i === heroSlideIdx ? 'active' : ''}" data-hp-hdot="${i}" aria-label="Slide ${i + 1}"></button>`).join('')}
+                <button type="button" class="hp-prev-cbtn" id="hp-hero-prev" aria-label="Previous slide">‹</button>
+                <button type="button" class="hp-prev-cbtn" id="hp-hero-next" aria-label="Next slide">›</button>
+              </div>` : ''}
+          </div>` : `<div class="hp-prev-ann-empty" style="border-radius:10px">Hero section is turned OFF and no active banners.</div>`}
+
         <div class="hp-prev-section">
-          <div class="hp-prev-sec-head"><strong>Promotional Banners</strong><span>${activeBans.length} active</span></div>
-          <div class="hp-prev-banners">
-            ${activeBans.map(b => {
-              const bImg = safeUrl(b.imageUrl || '');
-              return `<div class="hp-prev-ban" style="${bImg ? `background-image:url('${esc(bImg)}')` : ''}">
-                <strong style="font-size:13.5px">${esc(b.heading || 'Banner Heading')}</strong>
-                ${b.description ? `<span style="font-size:11px;opacity:0.9">${esc(b.description)}</span>` : ''}
-                ${b.ctaText ? `<span style="font-size:10.5px;text-decoration:underline;margin-top:4px">${esc(b.ctaText)} →</span>` : ''}
+          <div class="hp-prev-sec-head">
+            <div class="hp-prev-sec-title"><strong>Category</strong><span class="hp-prev-see-all">See all ›</span></div>
+            <div class="hp-prev-arrows"><span>‹</span><span>›</span></div>
+          </div>
+          <div class="hp-prev-cats">
+            <div class="hp-prev-cat-tile"><div class="hp-prev-cat-box dark">★</div><span>New In</span></div>
+            ${featCats.map(c => {
+              const cImg = safeUrl(c.imageUrl || c.image || '');
+              return `<div class="hp-prev-cat-tile"><div class="hp-prev-cat-box">${cImg ? `<img src="${esc(cImg)}" alt="${esc(c.name)}" />` : esc(catInitial(c.name))}</div><span class="truncate" style="max-width:100%">${esc(c.name)}</span></div>`;
+            }).join('')}
+          </div>
+        </div>
+
+        ${sectionsHtml}
+
+        <div class="hp-prev-section">
+          <div class="hp-prev-sec-head">
+            <div class="hp-prev-sec-title"><strong>Prices Under</strong></div>
+            <div class="hp-prev-arrows"><span>‹</span><span>›</span></div>
+          </div>
+          <div class="hp-prev-prices">
+            ${priceTiers.map(t => {
+              const tImg = safeUrl((t.prod?.images || [])[0] || '');
+              return `<div class="hp-prev-price-card">
+                ${tImg ? `<img src="${esc(tImg)}" alt="${esc(t.label)}" />` : ''}
+                <div><small>${esc(t.label)}</small><small style="opacity:0.6">Under</small><strong class="tabular">${esc(fmtMoney(t.max))}</strong></div>
+                <span class="cta">Shop now →</span>
               </div>`;
             }).join('')}
           </div>
-        </div>` : ''}
-      ${featCats.length ? `
-        <div class="hp-prev-section">
-          <div class="hp-prev-sec-head"><strong>Shop by Category</strong><span>${featCats.length} featured</span></div>
-          <div class="hp-prev-cats">${featCats.map(c => `<span class="hp-prev-cat-pill">${esc(c.name)}</span>`).join('')}</div>
-        </div>` : ''}
-      ${sectionsHtml}
+        </div>
+
+        <div class="hp-prev-trust">
+          <div class="hp-prev-trust-item"><strong>Pan-India Delivery</strong><span>${esc(fmtMoney(store.flatShippingFee ?? 99))} KL · ${esc(fmtMoney(store.outsideKeralaShippingFee ?? 199))} outside</span></div>
+          <div class="hp-prev-trust-item"><strong>Strict ${retDays}-Day Returns</strong><span>Unused &amp; tags intact</span></div>
+          <div class="hp-prev-trust-item"><strong>COD &amp; Manual UPI</strong><span>Admin-verified</span></div>
+          <div class="hp-prev-trust-item"><strong>Free Shipping</strong><span>${freeAt > 0 ? `Above ${esc(fmtMoney(freeAt))}` : 'All orders'}</span></div>
+        </div>
+      </div>
+
+      <div class="hp-prev-footer">
+        <strong>${esc(app.storeName())}</strong>
+        <span>© ${new Date().getFullYear()} · COD · Manual UPI · ${retDays}-Day Returns</span>
+      </div>
+
+      <div class="hp-prev-mob-nav" aria-hidden="true">
+        <span class="hp-prev-mp active">Home</span>
+        <span class="hp-prev-mp">Shop</span>
+        <span class="hp-prev-mp">Saved</span>
+        <span class="hp-prev-mp">Account</span>
+      </div>
     `;
 
-    if (activeAnns.length > 1) {
-      const car = pv.querySelector('#hp-ann-carousel');
-      const track = pv.querySelector('#hp-ann-track');
-      const dots = [...pv.querySelectorAll('[data-ann-dot]')];
-      const syncDots = (idx) => dots.forEach((d, i) => d.classList.toggle('active', i === idx));
-      const goTo = (nextIdx, instant = false) => {
-        annIdx = (nextIdx + activeAnns.length) % activeAnns.length;
-        track.scrollTo({ left: annIdx * track.clientWidth, behavior: instant ? 'auto' : 'smooth' });
-        syncDots(annIdx);
-      };
-      // Restore current slide position without jump flicker
-      if (annIdx > 0) requestAnimationFrame(() => goTo(annIdx, true));
-      pv.querySelector('#hp-ann-prev')?.addEventListener('click', () => goTo(annIdx - 1));
-      pv.querySelector('#hp-ann-next')?.addEventListener('click', () => goTo(annIdx + 1));
-      dots.forEach(d => d.addEventListener('click', () => goTo(Number(d.dataset.annDot))));
-      track.addEventListener('scroll', debounce(() => {
-        if (!track.clientWidth) return;
-        const next = Math.round(track.scrollLeft / track.clientWidth);
-        if (next !== annIdx && next >= 0 && next < activeAnns.length) { annIdx = next; syncDots(annIdx); }
-      }, 80));
-      car.addEventListener('mouseenter', () => { annPaused = true; });
-      car.addEventListener('mouseleave', () => { annPaused = false; });
-      annTimer = setInterval(() => {
-        if (!document.body.contains(pv)) { clearAnnTimer(); return; }
-        if (!annPaused && track.clientWidth > 0) goTo(annIdx + 1);
-      }, annDur * 1000);
+    // Interactive slide controls (Hero + Banners)
+    if (slides.length > 1) {
+      pv.querySelector('#hp-hero-prev')?.addEventListener('click', () => { heroSlideIdx = (heroSlideIdx - 1 + slides.length) % slides.length; renderPreview(); });
+      pv.querySelector('#hp-hero-next')?.addEventListener('click', () => { heroSlideIdx = (heroSlideIdx + 1) % slides.length; renderPreview(); });
+      pv.querySelectorAll('[data-hp-hdot]').forEach(d => d.addEventListener('click', () => { heroSlideIdx = Number(d.dataset.hpHdot); renderPreview(); }));
+      heroSlideTimer = setInterval(() => {
+        if (!document.body.contains(pv)) { clearHeroTimer(); return; }
+        heroSlideIdx = (heroSlideIdx + 1) % slides.length;
+        renderPreview();
+      }, 5000);
     }
   };
 
