@@ -3579,3 +3579,37 @@ input[type="number"] {
   .ox-kpi-value { font-size: 17px; }
   .ox-kpi-title { gap: 7px; }
 }
+
+/* ---------- Dynamic Topbar Back Button & Pill Filters ---------- */
+.topbar-back-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 32px; padding: 0 11px; border-radius: 999px;
+  border: 1px solid var(--border-strong); background: var(--bg-surface);
+  color: var(--ink); font-size: 12.5px; font-weight: 600;
+  cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  transition: background 0.14s, border-color 0.14s;
+}
+.topbar-back-btn:hover { background: var(--bg-muted); border-color: var(--ink); }
+.pill-filter-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 12px 16px; border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.filter-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 12px; border-radius: 999px;
+  border: 1px solid var(--border-strong); background: var(--bg-surface);
+  color: var(--ink-secondary); font-size: 12.5px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.filter-pill:hover { border-color: var(--ink); color: var(--ink); }
+.filter-pill.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+.filter-pill .pill-cnt {
+  font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+  background: var(--bg-muted); color: var(--ink-secondary); font-variant-numeric: tabular-nums;
+}
+.filter-pill.active .pill-cnt { background: rgba(255, 255, 255, 0.2); color: #fff; }
+@media (max-width: 640px) {
+  .topbar-back-btn { height: 30px; padding: 0 9px; font-size: 12px; }
+}

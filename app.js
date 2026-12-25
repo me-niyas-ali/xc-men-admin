@@ -23,6 +23,7 @@ export const state = {
   admin: null,
   store: { ...DEFAULT_STORE_SETTINGS },
   route: 'dashboard',
+  returnTo: null,
   unsubscribers: [],
   loaded: false,
   cache: {
@@ -455,6 +456,20 @@ function updateBreadcrumb(item) {
   if (subEl) subEl.textContent = item.subtitle;
 }
 
+function syncBackButton() {
+  const btn = document.getElementById('topbar-back-btn');
+  const lbl = document.getElementById('topbar-back-label');
+  if (!btn) return;
+  const target = state.returnTo;
+  if (target && target.route && target.route !== state.route) {
+    if (lbl) lbl.textContent = target.label || 'Overview';
+    btn.setAttribute('aria-label', `Back to ${target.label || 'Overview'}`);
+    btn.classList.remove('hidden');
+  } else {
+    btn.classList.add('hidden');
+  }
+}
+
 export function renderSidebar() {
   const nav = document.getElementById('sidebar-nav');
   const badges = computeNavBadges();
@@ -509,7 +524,7 @@ export function renderSidebar() {
   });
   nav.querySelectorAll('[data-nav]').forEach(btn => {
     btn.onclick = () => {
-      navigate(btn.dataset.nav);
+      navigate(btn.dataset.nav, { clearReturn: true });
       closeMobileSidebar();
     };
   });
@@ -533,9 +548,16 @@ export async function navigate(routeId, params = {}) {
     location.href = item.href;
     return;
   }
+  const prevRoute = state.route;
+  if (params.clearReturn || item.id === 'dashboard') {
+    state.returnTo = null;
+  } else if (prevRoute === 'dashboard' && item.id !== 'dashboard') {
+    state.returnTo = { route: 'dashboard', label: 'Overview' };
+  }
   state.route = item.id;
   if (location.hash !== `#${item.id}`) history.replaceState(null, '', `#${item.id}`);
   updateBreadcrumb(item);
+  syncBackButton();
   applyDynamicBranding();
   renderSidebar();
 
@@ -1144,6 +1166,7 @@ async function verifyAdminAndBoot(user) {
     cleanupListeners();
     state.admin = null;
     state.loaded = false;
+    state.returnTo = null;
     showScreen('auth-screen');
     return;
   }
@@ -1196,7 +1219,9 @@ async function verifyAdminAndBoot(user) {
       : (FLAT_NAV.find(n => !n.href && hasPermission(state.admin, n.perm))?.id || 'dashboard');
     const startItem = FLAT_NAV.find(n => n.id === startRoute) || FLAT_NAV[0];
     state.route = startItem.id;
+    state.returnTo = null;
     updateBreadcrumb(startItem);
+    syncBackButton();
     applyDynamicBranding();
     renderSidebar();
     document.getElementById('view-root').innerHTML = renderViewSkeleton(startItem.id);
@@ -1221,8 +1246,13 @@ function bindGlobalEvents() {
   document.getElementById('topbar-bell-icon').innerHTML = icon('bell', 16);
   document.getElementById('topbar-settings-icon').innerHTML = icon('settings', 16);
   document.querySelector('.qs-icon').innerHTML = icon('search', 14);
+  document.getElementById('topbar-back-btn').onclick = () => {
+    const dest = state.returnTo?.route || 'dashboard';
+    state.returnTo = null;
+    navigate(dest, { clearReturn: true });
+  };
   document.getElementById('topbar-bell-btn').onclick = () => navigate('action-center');
-  document.getElementById('topbar-settings-btn').onclick = () => navigate('settings');
+  document.getElementById('topbar-settings-btn').onclick = () => navigate('settings', { clearReturn: true });
 
   // Mobile sidebar toggle
   document.getElementById('mobile-menu-btn').onclick = () => {

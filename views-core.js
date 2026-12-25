@@ -461,7 +461,7 @@ export async function renderActionCenter(root, { app }) {
         <p>${tasks.length ? `${tasks.length} item(s) waiting across orders, UPI, COD, returns &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
       </div>
       <div class="btn-row">
-        <button type="button" class="btn btn-secondary" id="ac-back-ov">← Back to Overview</button>
+        ${state.returnTo?.route === 'dashboard' ? '' : '<button type="button" class="btn btn-secondary" id="ac-back-ov">← Back to Overview</button>'}
       </div>
     </div>
 
@@ -495,7 +495,7 @@ export async function renderActionCenter(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#ac-back-ov').onclick = () => app.navigate('dashboard');
+  root.querySelector('#ac-back-ov')?.addEventListener('click', () => app.navigate('dashboard', { clearReturn: true }));
   root.querySelectorAll('[data-actab]').forEach(b => b.onclick = () => { actionState.tab = b.dataset.actab; renderActionCenter(root, { app }); });
   root.querySelectorAll('[data-ac-copy]').forEach(b => b.onclick = async () => {
     try { await navigator.clipboard.writeText(b.dataset.acCopy); app.toast(`Copied ${b.dataset.acCopy}`, 'success'); }
@@ -1492,8 +1492,8 @@ function openCreateOrderModal(app, onCreated = () => {}) {
   let draftCtl = null;
 
   app.openModal({
-    title: 'Create Manual / Test Order',
-    subtitle: 'Saves a real Pending order in Firestore so you can test fulfillment, UPI/COD verification, shipping, invoices & returns.',
+    title: 'Create New Order',
+    subtitle: 'Add a manual order received outside the website (e.g., WhatsApp, phone, or walk-in).',
     size: 'xl',
     body: `
       <div id="co-draft-slot"></div>
@@ -1513,7 +1513,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         <div class="field"><label>City *</label><input id="co-city" type="text" placeholder="Kochi" /></div>
         <div class="field"><label>State</label><input id="co-state" type="text" placeholder="Kerala" /></div>
         <div class="field"><label>PIN Code *</label><input id="co-pin" type="text" placeholder="682016" /></div>
-        <div class="field"><label>Customer Notes</label><input id="co-notes" type="text" placeholder="Optional delivery / test note" /></div>
+        <div class="field"><label>Customer Notes</label><input id="co-notes" type="text" placeholder="Optional delivery note" /></div>
       </div>
 
       <div class="panel mb-3">
@@ -1773,7 +1773,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
                 await adjustProductSizeStock({
                   productId: it.productId, size: it.size, delta: -it.quantity,
                   movementType: 'ORDER_DEDUCTION',
-                  reason: `Manual/test order ${orderNumber}`,
+                  reason: `Manual order ${orderNumber}`,
                   relatedRef: orderNumber, adminProfile: state.admin
                 });
               }
@@ -1804,14 +1804,14 @@ function openCreateOrderModal(app, onCreated = () => {}) {
             isManualOrder: true,
             adminNotes: mb.querySelector('#co-notes').value.trim(),
             createdBy: state.admin.email,
-            statusHistory: [{ status: 'Pending', at: nowIso, by: state.admin.email, note: `Manual/test order created (${paymentMethod})` }],
+            statusHistory: [{ status: 'Pending', at: nowIso, by: state.admin.email, note: `Manual order created (${paymentMethod})` }],
             createdAt: serverTimestamp(),
             createdAtMs: Date.now(),
             updatedAt: serverTimestamp()
           });
 
           draftCtl?.clear();
-          await app.log('ORDER_CREATED_MANUAL', 'order', ref.id, `Created manual/test order #${orderNumber} for ${customerName} (${fmtMoney(total)})`, null, { orderNumber, total, paymentMethod });
+          await app.log('ORDER_CREATED_MANUAL', 'order', ref.id, `Created manual order #${orderNumber} for ${customerName} (${fmtMoney(total)})`, null, { orderNumber, total, paymentMethod });
           await app.refresh(['orders', 'products', 'inventoryLogs']);
           app.closeModal();
           app.toast(`Order #${orderNumber} created!`, 'success');
@@ -2468,20 +2468,26 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
 // 3. PAYMENTS, MANUAL UPI & COD COLLECTION VERIFICATION + REFUNDS
 // ============================================================================
 let payTab = 'upi';
+let payMethodFilter = 'all';
 let payPage = 1;
 
 export async function renderPayments(root, { app }) {
   const { state, fmtMoney } = app;
   const orders = state.cache.orders;
+  if (payTab === 'all_upi' || payTab === 'all_cod') payTab = 'all';
   const upiOrders = orders.filter(o => String(o.paymentMethod || '').toUpperCase() === 'UPI');
   const pendingUpi = upiOrders.filter(o => !o.paymentVerified && !['rejected'].includes(String(o.paymentStatus || '').toLowerCase()) && String(o.status || '').toLowerCase() !== 'cancelled');
   const codOrders = orders.filter(o => String(o.paymentMethod || '').toUpperCase() === 'COD');
   const pendingCod = codOrders.filter(o => !o.paymentVerified && !['paid', 'collected', 'failed', 'rejected'].includes(String(o.paymentStatus || '').toLowerCase()) && String(o.status || '').toLowerCase() !== 'cancelled');
+  const allPayments = [...upiOrders, ...codOrders].sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
+  const filteredAllPayments = payMethodFilter === 'all'
+    ? allPayments
+    : allPayments.filter(o => String(o.paymentMethod || '').toUpperCase() === payMethodFilter);
   const refunds = [];
   orders.forEach(o => (o.refunds || []).forEach(r => refunds.push({ ...r, orderId: o.id, orderNumber: o.orderNumber || o.id, customerName: o.customerName })));
 
   refunds.sort((a, b) => (toDate(b.at)?.getTime() || 0) - (toDate(a.at)?.getTime() || 0));
-  const rawListForTab = payTab === 'upi' ? pendingUpi : (payTab === 'cod' ? pendingCod : (payTab === 'all_upi' ? upiOrders : codOrders));
+  const rawListForTab = payTab === 'upi' ? pendingUpi : (payTab === 'cod' ? pendingCod : filteredAllPayments);
   const payPg = paginate(payTab === 'refunds' ? refunds : rawListForTab, payPage);
   payPage = payPg.page;
   const listForTab = payTab === 'refunds' ? [] : payPg.rows;
@@ -2501,12 +2507,18 @@ export async function renderPayments(root, { app }) {
     <div class="tabs">
       <button class="tab-btn ${payTab === 'upi' ? 'active' : ''}" data-ptab="upi">UPI Queue <span class="tab-count">${pendingUpi.length}</span></button>
       <button class="tab-btn ${payTab === 'cod' ? 'active' : ''}" data-ptab="cod">COD Queue <span class="tab-count">${pendingCod.length}</span></button>
-      <button class="tab-btn ${payTab === 'all_upi' ? 'active' : ''}" data-ptab="all_upi">All UPI <span class="tab-count">${upiOrders.length}</span></button>
-      <button class="tab-btn ${payTab === 'all_cod' ? 'active' : ''}" data-ptab="all_cod">All COD <span class="tab-count">${codOrders.length}</span></button>
+      <button class="tab-btn ${payTab === 'all' ? 'active' : ''}" data-ptab="all">All Payments <span class="tab-count">${allPayments.length}</span></button>
       <button class="tab-btn ${payTab === 'refunds' ? 'active' : ''}" data-ptab="refunds">Refund Ledger <span class="tab-count">${refunds.length}</span></button>
     </div>
 
     <div class="panel">
+      ${payTab === 'all' ? `
+        <div class="pill-filter-bar" role="group" aria-label="Filter payments by method">
+          <button type="button" class="filter-pill ${payMethodFilter === 'all' ? 'active' : ''}" data-paypill="all">All <span class="pill-cnt">${allPayments.length}</span></button>
+          <button type="button" class="filter-pill ${payMethodFilter === 'UPI' ? 'active' : ''}" data-paypill="UPI">UPI <span class="pill-cnt">${upiOrders.length}</span></button>
+          <button type="button" class="filter-pill ${payMethodFilter === 'COD' ? 'active' : ''}" data-paypill="COD">COD <span class="pill-cnt">${codOrders.length}</span></button>
+        </div>
+      ` : ''}
       <div class="table-wrap desktop-only-table">
         ${payTab === 'refunds' ? `
           <table class="data-table">
@@ -2524,7 +2536,28 @@ export async function renderPayments(root, { app }) {
                 </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No refunds recorded</strong><p>Record full or partial refunds with external bank/UPI reference numbers.</p></div></td></tr>`}
             </tbody>
           </table>
-        ` : (payTab === 'cod' || payTab === 'all_cod') ? `
+        ` : payTab === 'all' ? `
+          <table class="data-table">
+            <thead><tr><th>Order</th><th>Customer</th><th>Method</th><th>Order Status</th><th class="num">Amount</th><th>Ref / UTR</th><th>Payment Status</th><th class="text-right" style="width:56px"></th></tr></thead>
+            <tbody>
+              ${listForTab.length ? listForTab.map(o => {
+                const isCod = String(o.paymentMethod || '').toUpperCase() === 'COD';
+                const payStatusLabel = o.paymentVerified ? (isCod ? esc(o.paymentStatus || 'Paid') : 'Verified') : esc(o.paymentStatus || (isCod ? 'Pending' : 'Awaiting Verification'));
+                return `
+                <tr>
+                  <td class="mono fw-600 clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
+                  <td>${esc(o.customerName || '—')}<div class="text-xs text-muted">${esc(o.customerPhone || '')}</div></td>
+                  <td><span class="badge ${isCod ? '' : 'badge-info'}">${isCod ? 'COD' : 'UPI'}</span></td>
+                  <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
+                  <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
+                  <td>${isCod ? '<span class="text-xs text-muted">—</span>' : `<span class="mono text-xs">${esc(o.utr || '—')}</span>`}</td>
+                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${payStatusLabel}</span></td>
+                  <td class="text-right">${app.renderKebabTrigger(`${isCod ? 'cod' : 'upi'}:${o.id}`)}</td>
+                </tr>`;
+              }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No payments match this filter</strong><p>Switch between All, UPI, and COD to view recorded orders.</p></div></td></tr>`}
+            </tbody>
+          </table>
+        ` : payTab === 'cod' ? `
           <table class="data-table">
             <thead><tr><th>Order</th><th>Customer</th><th>Order Status</th><th class="num">COD Amount</th><th>Placed</th><th>Payment Status</th><th class="text-right" style="width:56px"></th></tr></thead>
             <tbody>
@@ -2578,7 +2611,35 @@ export async function renderPayments(root, { app }) {
                 <span class="mono text-xs text-muted">Ref: ${esc(r.reference || 'Not recorded')}</span>
               </div>
             </div>`).join('') : `<div class="empty-state"><strong>No refunds recorded</strong><p>Record full or partial refunds with external bank/UPI reference numbers.</p></div>`
-        ) : (payTab === 'cod' || payTab === 'all_cod') ? (
+        ) : payTab === 'all' ? (
+          listForTab.length ? listForTab.map(o => {
+            const isCod = String(o.paymentMethod || '').toUpperCase() === 'COD';
+            const payStatusLabel = o.paymentVerified ? (isCod ? esc(o.paymentStatus || 'Paid') : 'Verified') : esc(o.paymentStatus || (isCod ? 'Pending' : 'Awaiting Verification'));
+            return `
+            <div class="mobile-entity-card">
+              <div class="mec-head">
+                <div class="mec-title-wrap">
+                  <strong class="mono clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <span class="text-xs text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</span>
+                </div>
+                <div class="mec-head-right">
+                  <strong class="tabular text-sm">${esc(fmtMoney(o.total || 0))}</strong>
+                  ${app.renderKebabTrigger(`${isCod ? 'cod' : 'upi'}:${o.id}`)}
+                </div>
+              </div>
+              <div class="mec-meta-row">
+                <span class="fw-600 truncate">${esc(o.customerName || '—')}</span>
+                <span class="text-xs text-muted">${esc(o.customerPhone || '')}</span>
+              </div>
+              <div class="mec-badges">
+                <span class="badge ${isCod ? '' : 'badge-info'}">${isCod ? 'COD' : 'UPI'}</span>
+                <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
+                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${payStatusLabel}</span>
+                ${isCod ? '' : `<span class="mono text-xs text-muted">UTR: ${esc(o.utr || '—')}</span>`}
+              </div>
+            </div>`;
+          }).join('') : `<div class="empty-state"><strong>No payments match this filter</strong><p>Switch between All, UPI, and COD to view recorded orders.</p></div>`
+        ) : payTab === 'cod' ? (
           listForTab.length ? listForTab.map(o => `
             <div class="mobile-entity-card">
               <div class="mec-head">
@@ -2629,6 +2690,7 @@ export async function renderPayments(root, { app }) {
   `;
 
   root.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { payTab = b.dataset.ptab; payPage = 1; renderPayments(root, { app }); });
+  root.querySelectorAll('[data-paypill]').forEach(b => b.onclick = () => { payMethodFilter = b.dataset.paypill; payPage = 1; renderPayments(root, { app }); });
   bindPagination(root, 'pay', () => payPage, (p) => { payPage = p; }, () => renderPayments(root, { app }));
   root.querySelectorAll('[data-pord]').forEach(el => el.onclick = () => openOrderDrawer(el.dataset.pord, app, () => renderPayments(root, { app })));
 

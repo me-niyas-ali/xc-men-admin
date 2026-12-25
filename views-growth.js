@@ -1266,6 +1266,7 @@ export async function renderNotifications(root, { app }) {
       <thead><tr><th>Type</th><th>Recipient</th><th>Message</th><th>Delivery Status</th><th>Date</th></tr></thead>
       <tbody>
         ${pagedNf.length ? pagedNf.map(n => `
+          <tr>
           <td><span class="badge">${esc(n.type || 'order')}</span></td>
           <td class="text-sm">${esc(n.recipient || n.userId || 'All')}</td>
           <td class="text-sm">${esc(n.message || n.title || '')}</td>
@@ -1344,6 +1345,7 @@ export async function renderSupport(root, { app }) {
       <thead><tr><th>Ticket</th><th>Customer</th><th>Category / Order</th><th>Message</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${pagedTk.length ? pagedTk.map(t => `
+          <tr>
           <td class="mono text-xs">${esc(t.id.slice(0, 8))}</td>
           <td><strong>${esc(t.customerName || 'Customer')}</strong><div class="text-xs text-muted">${esc(t.customerPhone || t.customerEmail || '')}</div></td>
           <td class="text-sm">${esc(t.category || 'General')}${t.orderRef ? `<div class="mono text-xs">#${esc(t.orderRef)}</div>` : ''}</td>

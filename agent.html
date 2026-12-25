@@ -160,10 +160,17 @@
       <div class="agent-action-card">
         <div>
           <span class="agent-step-tag">Action 01</span>
-          <h2>Add 10 Sample Products</h2>
-          <p>Creates 10 menswear products across 6 categories with verified <strong>Unsplash</strong> images, unique <code>{STYLECODE}{COLOR}{SIZE}</code> SKUs &amp; barcodes, XS→3XL ordered sizes, low-stock test size, and private cost prices.</p>
+          <h2>Add Sample Products</h2>
+          <p>Creates menswear products across 6 categories with verified <strong>Unsplash</strong> images, unique <code>{STYLECODE}{COLOR}{SIZE}</code> SKUs &amp; barcodes, XS→3XL ordered sizes, low-stock test size, and private cost prices.</p>
         </div>
-        <button type="button" id="btn-seed-products" class="btn btn-primary btn-block">Add 10 Sample Products</button>
+        <div style="display:grid;gap:10px">
+          <div class="field" style="margin:0">
+            <label for="seed-prod-count">Number of products</label>
+            <input id="seed-prod-count" type="number" inputmode="numeric" min="1" max="100" step="1" value="10" placeholder="e.g. 10" />
+            <span class="hint">1–100 · cycles through 10 verified Unsplash templates with unique style codes &amp; SKUs.</span>
+          </div>
+          <button type="button" id="btn-seed-products" class="btn btn-primary btn-block">Add 10 Sample Products</button>
+        </div>
       </div>
 
       <div class="agent-action-card">
@@ -470,10 +477,15 @@
     }
 
     // ------------------------------------------------------------------
-    // 1. Seed 10 Sample Products (Unsplash images, unique SKUs, priv cost)
+    // 1. Seed Sample Products (Unsplash images, unique SKUs, priv cost)
     // ------------------------------------------------------------------
-    async function seedProducts() {
-      appendLog('Loading existing categories, brands, and SKUs…', 'dim');
+    async function seedProducts(requestedCount = 10) {
+      const count = Math.floor(Number(requestedCount));
+      if (!Number.isFinite(count) || count < 1 || count > 100) {
+        appendLog('Enter a valid number of products between 1 and 100.', 'warn');
+        return;
+      }
+      appendLog(`Loading existing categories, brands, and SKUs (creating ${count} product${count === 1 ? '' : 's'})…`, 'dim');
       const [catSnap, brandSnap, prodSnap] = await Promise.all([
         getDocs(collection(db, COLLECTIONS.categories)),
         getDocs(collection(db, COLLECTIONS.brands)),
@@ -520,7 +532,7 @@
         appendLog('Created default brand: XC MEN', 'warn');
       }
 
-      // Track existing styleCodes & SKUs so repeated clicks never duplicate
+      // Track existing styleCodes & SKUs so repeated clicks or counts > 10 never duplicate
       const existingStyleCodes = new Set();
       const existingSkus = new Set();
       prodSnap.forEach(d => {
@@ -529,21 +541,36 @@
         Object.values(data.sizeSkus || {}).forEach(s => { if (s) existingSkus.add(String(s).toUpperCase()); });
       });
 
-      const batchSuffix = existingStyleCodes.has(SAMPLE_PRODUCTS[0].styleCode)
-        ? Math.random().toString(36).slice(2, 4).toUpperCase()
-        : '';
-      if (batchSuffix) appendLog(`Existing sample style codes found — appending suffix "-${batchSuffix}" for unique SKUs.`, 'warn');
+      const nextUniqueStyleCode = (baseCode) => {
+        const base = String(baseCode || 'XC').toUpperCase();
+        if (!existingStyleCodes.has(base)) {
+          existingStyleCodes.add(base);
+          return base;
+        }
+        let n = 2;
+        while (existingStyleCodes.has(`${base}V${n}`)) n++;
+        const candidate = `${base}V${n}`;
+        existingStyleCodes.add(candidate);
+        return candidate;
+      };
 
       let created = 0;
-      for (const tpl of SAMPLE_PRODUCTS) {
-        const styleCode = batchSuffix ? `${tpl.styleCode}${batchSuffix}` : tpl.styleCode;
+      for (let i = 0; i < count; i++) {
+        const tpl = SAMPLE_PRODUCTS[i % SAMPLE_PRODUCTS.length];
+        const cycle = Math.floor(i / SAMPLE_PRODUCTS.length);
+        const styleCode = nextUniqueStyleCode(tpl.styleCode);
+        const title = cycle > 0 ? `${tpl.title} (V${cycle + 1})` : tpl.title;
         const cat = catMap[tpl.categoryName.toLowerCase()] || { id: slugify(tpl.categoryName), name: tpl.categoryName };
         const cleanColour = tpl.colour.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
         const sizeStock = {}, sizeSkus = {}, sizeBarcodes = {}, reorderLevels = {};
         for (const [sz, qty] of Object.entries(tpl.stock)) {
           let sku = generateSku(styleCode, tpl.colour, sz).toUpperCase();
-          if (existingSkus.has(sku)) sku = `${sku}${Math.floor(10 + Math.random() * 89)}`;
+          if (existingSkus.has(sku)) {
+            let k = 1;
+            while (existingSkus.has(`${sku}${k}`)) k++;
+            sku = `${sku}${k}`;
+          }
           existingSkus.add(sku);
           sizeStock[sz] = qty;
           sizeSkus[sz] = sku;
@@ -555,7 +582,7 @@
         const nowMs = Date.now();
 
         await setDoc(prodRef, {
-          title: tpl.title,
+          title,
           styleCode,
           colour: tpl.colour,
           colourHex: tpl.colourHex,
@@ -579,8 +606,8 @@
           fabric: tpl.fabric,
           fit: tpl.fit,
           tags: tpl.tags,
-          slug: slugify(`${tpl.title} ${tpl.colour} ${styleCode}`),
-          seoTitle: `${tpl.title} – ${tpl.colour} | XC MEN`,
+          slug: slugify(`${title} ${tpl.colour} ${styleCode}`),
+          seoTitle: `${title} – ${tpl.colour} | XC MEN`,
           seoDescription: tpl.description,
           active: true,
           featured: tpl.featured,
@@ -597,12 +624,12 @@
         }, { merge: true });
 
         created++;
-        appendLog(`✓ Product ${created}/10: ${styleCode} — ${tpl.title} (${tpl.colour}, ${money(tpl.price, '₹')}, stock ${totalStock})`, 'ok');
+        appendLog(`✓ Product ${created}/${count}: ${styleCode} — ${title} (${tpl.colour}, ${money(tpl.price, '₹')}, stock ${totalStock})`, 'ok');
       }
 
       await logActivity(adminProfile, 'TEST_SEED_PRODUCTS', 'product', 'batch', `Agent seeded ${created} sample products with Unsplash images.`);
       await refreshCounts();
-      appendLog(`Done! Added ${created} sample products.`, 'ok');
+      appendLog(`Done! Added ${created} sample product${created === 1 ? '' : 's'}.`, 'ok');
     }
 
     // ------------------------------------------------------------------
@@ -887,7 +914,25 @@
       await refreshCounts();
       appendLog('Counts refreshed from Firestore.', 'dim');
     });
-    $('btn-seed-products').onclick = (e) => withLoading(e.currentTarget, 'Adding 10 Products…', seedProducts);
+    const syncProductSeedBtn = () => {
+      const raw = $('seed-prod-count')?.value ?? '';
+      const n = Math.floor(Number(raw));
+      const valid = Number.isFinite(n) && n >= 1 && n <= 100;
+      $('btn-seed-products').textContent = valid
+        ? `Add ${n} Sample Product${n === 1 ? '' : 's'}`
+        : 'Add Sample Products';
+    };
+    $('seed-prod-count').addEventListener('input', syncProductSeedBtn);
+    syncProductSeedBtn();
+    $('btn-seed-products').onclick = (e) => {
+      const count = Math.floor(Number($('seed-prod-count').value));
+      if (!Number.isFinite(count) || count < 1 || count > 100) {
+        appendLog('Enter a valid number of products between 1 and 100.', 'warn');
+        $('seed-prod-count').focus();
+        return;
+      }
+      return withLoading(e.currentTarget, `Adding ${count} Product${count === 1 ? '' : 's'}…`, () => seedProducts(count));
+    };
     $('btn-seed-pos').onclick = (e) => withLoading(e.currentTarget, 'Adding 10 POs…', seedPurchaseOrders);
     $('btn-seed-orders').onclick = (e) => withLoading(e.currentTarget, 'Adding 10 Orders…', seedOrders);
 
