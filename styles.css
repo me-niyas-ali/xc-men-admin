@@ -249,7 +249,7 @@ code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
   display: flex; align-items: center; gap: 10px;
   padding: 7.5px 10px; border-radius: 7px;
   font-size: 13px; font-weight: 500; text-align: left;
-  cursor: pointer; transition: background 0.15s, color 0.15s;
+  cursor: pointer; text-decoration: none; transition: background 0.15s, color 0.15s;
   position: relative;
 }
 .nav-item:hover { background: var(--bg-sidebar-hover); color: #fff; }

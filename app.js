@@ -104,7 +104,8 @@ export const NAV_GROUPS = [
     items: [
       { id: 'settings', label: 'Store Settings', icon: 'settings', perm: 'settings', subtitle: 'Branding, currency, payments, tax & ops' },
       { id: 'admin-users', label: 'Admin Users & Roles', icon: 'shield', perm: 'manage_admins', subtitle: 'Owner-only RBAC & permission management' },
-      { id: 'activity-logs', label: 'Activity Logs', icon: 'history', perm: 'audit_logs', subtitle: 'Immutable admin audit trail' }
+      { id: 'activity-logs', label: 'Activity Logs', icon: 'history', perm: 'audit_logs', subtitle: 'Immutable admin audit trail' },
+      { id: 'test-agent', label: 'Test Data Agent', icon: 'sparkles', perm: 'manage_admins', subtitle: 'Temporary Firestore test seeder (agent.html)', href: './agent.html', badgeText: 'TEMP' }
     ]
   }
 ];
@@ -439,11 +440,22 @@ export function renderSidebar() {
         ${visible.map(item => {
           const count = item.badgeKey ? badges[item.badgeKey] : 0;
           const active = state.route === item.id;
+          const badgeHtml = item.badgeText
+            ? `<span class="nav-badge">${esc(item.badgeText)}</span>`
+            : (count > 0 ? `<span class="nav-badge ${item.badgeKey === 'pendingUpi' ? 'danger' : ''}">${count}</span>` : '');
+          if (item.href) {
+            return `
+            <a class="nav-item" href="${esc(item.href)}">
+              ${icon(item.icon, 16)}
+              <span class="nav-text">${esc(item.label)}</span>
+              ${badgeHtml}
+            </a>`;
+          }
           return `
             <button type="button" class="nav-item ${active ? 'active' : ''}" data-nav="${esc(item.id)}">
               ${icon(item.icon, 16)}
               <span class="nav-text">${esc(item.label)}</span>
-              ${count > 0 ? `<span class="nav-badge ${item.badgeKey === 'pendingUpi' ? 'danger' : ''}">${count}</span>` : ''}
+              ${badgeHtml}
             </button>`;
         }).join('')}
       </div>`;
@@ -467,6 +479,10 @@ export async function navigate(routeId, params = {}) {
   const item = FLAT_NAV.find(n => n.id === routeId) || FLAT_NAV[0];
   if (!hasPermission(state.admin, item.perm)) {
     toast('You do not have permission to access this module.', 'error');
+    return;
+  }
+  if (item.href) {
+    location.href = item.href;
     return;
   }
   state.route = item.id;
@@ -1106,9 +1122,9 @@ async function verifyAdminAndBoot(user) {
     await refreshCollections();
 
     const hashRoute = location.hash.replace('#', '');
-    const startRoute = FLAT_NAV.some(n => n.id === hashRoute && hasPermission(state.admin, n.perm))
+    const startRoute = FLAT_NAV.some(n => !n.href && n.id === hashRoute && hasPermission(state.admin, n.perm))
       ? hashRoute
-      : (FLAT_NAV.find(n => hasPermission(state.admin, n.perm))?.id || 'dashboard');
+      : (FLAT_NAV.find(n => !n.href && hasPermission(state.admin, n.perm))?.id || 'dashboard');
     await navigate(startRoute);
   } catch (err) {
     console.error('Auth verification failed:', err);
