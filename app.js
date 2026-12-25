@@ -14,7 +14,7 @@ import {
   draftStore, setBtnLoading, withBtnLoading, debounce, safeUrl, renderViewSkeleton
 } from './utils.js';
 import { renderDashboard, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
-import { renderProducts, renderSkus, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
+import { renderProducts, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
 import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderNotifications, renderSupport, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
 
 // ---------- Global Shared Application State ----------
@@ -60,8 +60,7 @@ export const NAV_GROUPS = [
   {
     label: 'Catalog',
     items: [
-      { id: 'products', label: 'Products', icon: 'box', perm: 'catalog', subtitle: 'Manage products, pricing, SEO & media' },
-      { id: 'skus', label: 'SKUs & Barcodes', icon: 'barcode', perm: 'catalog', subtitle: 'Size-level SKUs, Code 128 labels & scanner' },
+      { id: 'products', label: 'Products & SKUs', icon: 'box', perm: 'catalog', subtitle: 'Products, pricing, size-level SKUs, barcodes & media' },
       { id: 'categories', label: 'Categories', icon: 'layers', perm: 'catalog', subtitle: 'Storefront navigation & category rules' },
       { id: 'brands', label: 'Brands', icon: 'tag', perm: 'catalog', subtitle: 'Manage menswear brands & logos' },
       { id: 'inventory', label: 'Inventory & Logs', icon: 'warehouse', perm: 'inventory', subtitle: 'Size-wise stock, alerts & movement audit' },
@@ -115,7 +114,6 @@ const FLAT_NAV = NAV_GROUPS.flatMap(g => g.items);
 const ROUTE_RENDERERS = {
   dashboard: renderDashboard,
   products: renderProducts,
-  skus: renderSkus,
   categories: renderCategories,
   brands: renderBrands,
   inventory: renderInventory,
@@ -476,7 +474,8 @@ function closeMobileSidebar() {
 
 export async function navigate(routeId, params = {}) {
   closeKebabMenu();
-  const item = FLAT_NAV.find(n => n.id === routeId) || FLAT_NAV[0];
+  const resolvedId = routeId === 'skus' ? 'products' : routeId;
+  const item = FLAT_NAV.find(n => n.id === resolvedId) || FLAT_NAV[0];
   if (!hasPermission(state.admin, item.perm)) {
     toast('You do not have permission to access this module.', 'error');
     return;
@@ -1117,7 +1116,8 @@ async function verifyAdminAndBoot(user) {
     document.getElementById('admin-role-label').textContent = state.admin.role;
     document.getElementById('admin-avatar').textContent = (state.admin.displayName || 'A').charAt(0).toUpperCase();
 
-    const hashRoute = location.hash.replace('#', '');
+    const rawHashRoute = location.hash.replace('#', '');
+    const hashRoute = rawHashRoute === 'skus' ? 'products' : rawHashRoute;
     const startRoute = FLAT_NAV.some(n => !n.href && n.id === hashRoute && hasPermission(state.admin, n.perm))
       ? hashRoute
       : (FLAT_NAV.find(n => !n.href && hasPermission(state.admin, n.perm))?.id || 'dashboard');

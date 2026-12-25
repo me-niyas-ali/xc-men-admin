@@ -2,7 +2,7 @@
 // XC MEN Admin Console — Catalog, SKU/Barcode, Inventory, POs & Bulk IO
 // Includes: Product Details Sidebar, Drafts on all forms, Three-dot kebab menus,
 // Menswear Color Picker, {STYLECODE}{COLOR}{SIZE} SKUs, XS→3XL sorting,
-// Compact 1-row-per-product SKUs & Inventory with drawers, Searchable Pickers,
+// Merged Products & SKUs view with drawers, Barcode Scanner, Searchable Pickers,
 // Style Code as first column, PO Details Sidebar, and button loading states.
 // ============================================================================
 
@@ -125,7 +125,7 @@ export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
         <div class="panel-header"><h3>Sizes, SKUs &amp; Barcodes (XS → 3XL)</h3><button type="button" class="btn btn-sm btn-secondary" id="pd-print-labels">${icon('printer', 13)} Print Labels</button></div>
         <div class="table-wrap">
           <table class="data-table compact">
-            <thead><tr><th>Size</th><th>SKU</th><th>Barcode</th><th class="num">Stock</th><th class="num">Reorder</th></tr></thead>
+            <thead><tr><th>Size</th><th>SKU</th><th>Barcode</th><th class="num">Stock</th><th class="num">Reorder</th><th class="text-right">Print</th></tr></thead>
             <tbody>
               ${sortedSizes.length ? sortedSizes.map(sz => {
                 const q = Number(p.sizeStock?.[sz] ?? 0);
@@ -138,8 +138,9 @@ export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
                   <td style="width:140px">${renderCode128Svg(bc, 22)}</td>
                   <td class="num fw-600 ${q <= 0 ? 'text-danger' : ''}">${q}</td>
                   <td class="num text-muted">${ro}</td>
+                  <td class="text-right"><button type="button" class="btn btn-sm btn-secondary" data-pd-print-size="${esc(sz)}">${icon('printer', 12)} Label</button></td>
                 </tr>`;
-              }).join('') : `<tr><td colspan="5" class="text-muted text-center" style="padding:14px">No sizes configured.</td></tr>`}
+              }).join('') : `<tr><td colspan="6" class="text-muted text-center" style="padding:14px">No sizes configured.</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -167,7 +168,14 @@ export function openProductDetailsDrawer(productId, app, onChanged = () => {}) {
           body.querySelector('#pd-main-img').src = imgs[Number(th.dataset.pdThumb)];
         };
       });
+      body.querySelectorAll('[data-pd-print-size]').forEach(btn => {
+        btn.onclick = () => {
+          const item = skuItems.find(it => it.size === btn.dataset.pdPrintSize);
+          if (item) triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${renderBarcodeLabel(item, app)}</div></div>`);
+        };
+      });
       body.querySelector('#pd-print-labels')?.addEventListener('click', () => {
+        if (!skuItems.length) return app.toast('No SKUs to print.', 'warning');
         triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${skuItems.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
       });
       footer.querySelector('#pd-stock').onclick = () => {
@@ -314,15 +322,82 @@ export function openProductInventoryDrawer(productId, app, onChanged = () => {})
 // ============================================================================
 let prodUi = { search: '', cat: '', brand: '', status: '', stock: '', sort: 'style_asc', selected: new Set(), page: 1 };
 
+function openBarcodeScannerModal(root, app, allSkuRows) {
+  let stream = null;
+  app.openModal({
+    title: 'Barcode Scanner',
+    subtitle: 'Uses native camera BarcodeDetector where supported, or enter/scan manually.',
+    body: `
+      <div id="scan-status" class="alert alert-info">Initializing camera…</div>
+      <video id="scan-video" class="scanner-video hidden" autoplay playsinline muted></video>
+      <div class="field mt-3"><label>Manual / USB Scanner Input</label><input id="scan-manual" type="text" placeholder="Scan or paste SKU barcode…" /></div>
+    `,
+    footer: `<button type="button" class="btn btn-primary" id="scan-lookup">Lookup SKU</button>`,
+    onMount: async (mb, mf) => {
+      const lookup = (code) => {
+        const term = String(code || '').trim().toUpperCase();
+        const hit = allSkuRows.find(r => r.barcode.toUpperCase() === term || r.sku.toUpperCase() === term);
+        if (hit) {
+          prodUi.search = hit.sku;
+          prodUi.page = 1;
+          app.closeModal();
+          app.toast(`Scanned: ${hit.productTitle} (${hit.colour}/${hit.size}) · Qty: ${hit.qty}`, 'success', 5000);
+          renderProducts(root, { app }).then(() => openProductDetailsDrawer(hit.productId, app, () => renderProducts(root, { app })));
+        } else {
+          app.toast(`No product matches barcode "${term}"`, 'warning');
+        }
+      };
+      mf.querySelector('#scan-lookup').onclick = () => lookup(mb.querySelector('#scan-manual').value);
+      mb.querySelector('#scan-manual').onkeydown = (e) => { if (e.key === 'Enter') lookup(e.target.value); };
+      const status = mb.querySelector('#scan-status');
+      if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+        status.className = 'alert alert-warning';
+        status.textContent = 'Camera BarcodeDetector is not supported by this browser. Use a USB scanner or type the SKU below.';
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        const video = mb.querySelector('#scan-video');
+        video.srcObject = stream; video.classList.remove('hidden');
+        status.textContent = 'Point camera at a Code 128 barcode…';
+        const detector = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'qr_code'] });
+        const tick = async () => {
+          if (!stream) return;
+          try { const found = await detector.detect(video); if (found.length) { lookup(found[0].rawValue); return; } } catch {}
+          requestAnimationFrame(tick);
+        };
+        tick();
+      } catch {
+        status.className = 'alert alert-warning';
+        status.textContent = 'Camera access denied or unavailable. Use manual/USB barcode input below.';
+      }
+    },
+    onClose: () => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
+  });
+}
+
 export async function renderProducts(root, { app, params = {} }) {
   if (params.search !== undefined) { prodUi.search = params.search; prodUi.page = 1; }
   const { state, fmtMoney, getCostPrice } = app;
   const pageSize = DEFAULT_PAGE_SIZE;
 
+  const allSkuRows = buildSkuRows(state.cache.products, getCostPrice);
+  const duplicates = findDuplicateSkus(state.cache.products);
+  const skusByProduct = new Map();
+  allSkuRows.forEach(r => {
+    if (!skusByProduct.has(r.productId)) skusByProduct.set(r.productId, []);
+    skusByProduct.get(r.productId).push(r);
+  });
+
   let filtered = state.cache.products.filter(p => {
     const q = prodUi.search.trim().toLowerCase();
     if (q) {
-      const hay = [p.title, p.styleCode, p.colour, p.categoryName, p.brandName, p.skuPrefix, ...Object.values(p.sizeSkus || {})].join(' ').toLowerCase();
+      const pSkus = skusByProduct.get(p.id) || [];
+      const hay = [
+        p.title, p.styleCode, p.colour, p.categoryName, p.category, p.brandName, p.skuPrefix,
+        ...Object.values(p.sizeSkus || {}), ...Object.values(p.sizeBarcodes || {}),
+        ...pSkus.map(s => `${s.sku} ${s.barcode} ${s.size}`)
+      ].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (prodUi.cat && p.categoryId !== prodUi.cat && p.categoryName !== prodUi.cat) return false;
@@ -352,27 +427,37 @@ export async function renderProducts(root, { app, params = {} }) {
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Products</h2><p>${filtered.length} product document(s) · Click a product to open details sidebar.</p></div>
+      <div class="view-header-meta">
+        <h2>Products &amp; SKUs</h2>
+        <p>${filtered.length} product(s) · ${allSkuRows.length} size-level SKU(s) · Click a row for details, XS → 3XL SKUs &amp; Code 128B barcodes.</p>
+      </div>
       <div class="btn-row">
-        <button class="btn btn-secondary" id="prod-export-btn">${icon('download', 15)} Export CSV</button>
-        <button class="btn btn-primary" id="prod-add-btn">${icon('plus', 15)} Add Product</button>
+        <button type="button" class="btn btn-secondary" id="prod-scan-btn">${icon('camera', 15)} Scan Barcode</button>
+        <button type="button" class="btn btn-secondary" id="prod-print-sheet">${icon('printer', 15)} Print Labels</button>
+        <button type="button" class="btn btn-secondary" id="prod-export-btn">${icon('download', 15)} Export CSV</button>
+        <button type="button" class="btn btn-primary" id="prod-add-btn">${icon('plus', 15)} Add Product</button>
       </div>
     </div>
+
+    ${duplicates.length
+      ? `<div class="alert alert-danger"><strong>Duplicate SKU Alert:</strong> ${duplicates.map(([k, list]) => `<code class="mono">${esc(k)}</code> (${list.length} occurrences)`).join(', ')} — edit products to ensure uniqueness.</div>`
+      : `<div class="alert alert-success">All ${allSkuRows.length} size-level SKUs are unique across the catalog. Tip: USB barcode scanners work in the search box (press Enter to lookup).</div>`}
 
     <div class="panel">
       ${prodUi.selected.size ? `
         <div class="bulk-bar">
           <span><strong>${prodUi.selected.size}</strong> selected</span>
           <div class="btn-row">
-            <button class="btn btn-sm btn-secondary" data-bulk="activate">Activate</button>
-            <button class="btn btn-sm btn-secondary" data-bulk="deactivate">Deactivate</button>
-            <button class="btn btn-sm btn-secondary" data-bulk="feature">Feature</button>
-            <button class="btn btn-sm btn-danger" data-bulk="delete">Delete</button>
-            <button class="btn btn-sm btn-ghost" style="color:#fff" id="bulk-clear">Clear</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-bulk="print-labels">${icon('printer', 13)} Print Labels</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-bulk="activate">Activate</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-bulk="deactivate">Deactivate</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-bulk="feature">Feature</button>
+            <button type="button" class="btn btn-sm btn-danger" data-bulk="delete">Delete</button>
+            <button type="button" class="btn btn-sm btn-ghost" style="color:#fff" id="bulk-clear">Clear</button>
           </div>
         </div>` : ''}
       <div class="toolbar">
-        <div class="search-field search-with-btn"><input id="p-search" type="search" placeholder="Title, style code, SKU, colour…" value="${esc(prodUi.search)}" /><button type="button" id="p-search-btn" class="search-submit-btn" aria-label="Search products" title="Search">${icon('search', 14)}</button></div>
+        <div class="search-field search-with-btn"><input id="p-search" type="search" placeholder="Title, style code, SKU, barcode…" value="${esc(prodUi.search)}" /><button type="button" id="p-search-btn" class="search-submit-btn" aria-label="Search products and SKUs" title="Search">${icon('search', 14)}</button></div>
         <select id="p-cat"><option value="">All Categories</option>${[...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name)).map(c => `<option value="${esc(c.id)}" ${prodUi.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
         <select id="p-brand"><option value="">All Brands</option>${[...state.cache.brands].sort((a, b) => compareAlphaNum(a.name, b.name)).map(b => `<option value="${esc(b.id)}" ${prodUi.brand === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
         <select id="p-status">
@@ -401,7 +486,7 @@ export async function renderProducts(root, { app, params = {} }) {
           <thead>
             <tr>
               <th class="check"><input type="checkbox" id="p-sel-all" ${rows.length && rows.every(r => prodUi.selected.has(r.id)) ? 'checked' : ''} /></th>
-              <th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">Price</th><th class="num">Cost (Pvt)</th><th class="num">Stock</th><th>Status</th><th class="text-right" style="width:56px"></th>
+              <th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">SKUs</th><th class="num">Price</th><th class="num">Cost (Pvt)</th><th class="num">Stock</th><th>Status</th><th class="text-right" style="width:56px"></th>
             </tr>
           </thead>
           <tbody>
@@ -409,27 +494,29 @@ export async function renderProducts(root, { app, params = {} }) {
               const img = safeUrl((p.images || [])[0] || '');
               const stock = totalStockOf(p);
               const cost = getCostPrice(p.id);
-              return `<tr>
+              const skuCount = (skusByProduct.get(p.id) || []).length;
+              return `<tr class="clickable-row" data-pview="${esc(p.id)}" style="cursor:pointer">
                 <td class="check"><input type="checkbox" data-psel="${esc(p.id)}" ${prodUi.selected.has(p.id) ? 'checked' : ''} /></td>
                 <td><span class="style-code-badge">${esc((p.styleCode || '—').toUpperCase())}</span></td>
                 <td>
                   <div class="cell-product">
-                    ${img ? `<img class="thumb" src="${esc(img)}" alt="${esc(p.title)}" style="cursor:pointer" data-pview="${esc(p.id)}" />` : `<div class="thumb-placeholder" style="cursor:pointer" data-pview="${esc(p.id)}">IMG</div>`}
+                    ${img ? `<img class="thumb" src="${esc(img)}" alt="${esc(p.title)}" />` : `<div class="thumb-placeholder">IMG</div>`}
                     <div style="min-width:0">
-                      <div class="fw-600 clamp-2 clickable-title" title="${esc(p.title)}" data-pview="${esc(p.id)}">${esc(p.title)}</div>
+                      <div class="fw-600 clamp-2 clickable-title" title="${esc(p.title)}">${esc(p.title)}</div>
                       <div class="text-xs text-muted">${esc(p.brandName || '—')}${p.featured ? ' · <span class="text-accent">Featured</span>' : ''}</div>
                     </div>
                   </div>
                 </td>
                 <td class="text-sm"><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</td>
                 <td class="text-sm">${esc(p.categoryName || p.category || '—')}</td>
+                <td class="num fw-600">${fmtNum(skuCount)}</td>
                 <td class="num fw-600">${esc(fmtMoney(p.price || 0))}</td>
                 <td class="num text-muted text-sm">${cost ? esc(fmtMoney(cost)) : '—'}</td>
                 <td class="num"><span class="badge ${stock <= 0 ? 'badge-danger' : (stock <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(stock)}</span></td>
                 <td><span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'}">${p.active !== false ? 'Active' : 'Inactive'}</span></td>
                 <td class="text-right">${app.renderKebabTrigger(`prod:${p.id}`)}</td>
               </tr>`;
-            }).join('') : `<tr><td colspan="10"><div class="empty-state"><strong>No products yet</strong><p>Add your first XC MEN product or import a catalog CSV.</p></div></td></tr>`}
+            }).join('') : `<tr><td colspan="11"><div class="empty-state"><strong>No matching products or SKUs</strong><p>Add your first XC MEN product, adjust filters, or import a catalog CSV.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -438,17 +525,18 @@ export async function renderProducts(root, { app, params = {} }) {
           const img = safeUrl((p.images || [])[0] || '');
           const stock = totalStockOf(p);
           const cost = getCostPrice(p.id);
+          const skuCount = (skusByProduct.get(p.id) || []).length;
           return `
-          <div class="mobile-entity-card ${prodUi.selected.has(p.id) ? 'selected' : ''}">
+          <div class="mobile-entity-card ${prodUi.selected.has(p.id) ? 'selected' : ''}" data-pview="${esc(p.id)}" style="cursor:pointer">
             <div class="mec-head">
               <div class="mec-head-left">
                 <input type="checkbox" data-psel="${esc(p.id)}" ${prodUi.selected.has(p.id) ? 'checked' : ''} aria-label="Select ${esc(p.title)}" />
-                ${img ? `<img class="mec-thumb" src="${esc(img)}" alt="${esc(p.title)}" data-pview="${esc(p.id)}" style="cursor:pointer" />` : `<div class="mec-thumb-placeholder" data-pview="${esc(p.id)}" style="cursor:pointer">IMG</div>`}
+                ${img ? `<img class="mec-thumb" src="${esc(img)}" alt="${esc(p.title)}" />` : `<div class="mec-thumb-placeholder">IMG</div>`}
                 <div class="mec-title-wrap">
                   <div class="mec-badges" style="margin-bottom:2px">
                     <span class="style-code-badge">${esc((p.styleCode || '—').toUpperCase())}</span>
                   </div>
-                  <strong class="clamp-2 clickable-title text-sm" data-pview="${esc(p.id)}">${esc(p.title)}</strong>
+                  <strong class="clamp-2 clickable-title text-sm">${esc(p.title)}</strong>
                   <span class="text-xs text-muted">${esc(p.categoryName || p.category || '—')} · ${esc(p.brandName || '—')}</span>
                 </div>
               </div>
@@ -461,22 +549,38 @@ export async function renderProducts(root, { app, params = {} }) {
             <div class="mec-badges">
               <span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'}">${p.active !== false ? 'Active' : 'Inactive'}</span>
               <span class="badge ${stock <= 0 ? 'badge-danger' : (stock <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(stock)} in stock</span>
+              <span class="badge">${fmtNum(skuCount)} SKU(s)</span>
               ${p.featured ? `<span class="badge badge-accent">Featured</span>` : ''}
             </div>
           </div>`;
-        }).join('') : `<div class="empty-state"><strong>No products yet</strong><p>Add your first XC MEN product or import a catalog CSV.</p></div>`}
+        }).join('') : `<div class="empty-state"><strong>No matching products or SKUs</strong><p>Add your first XC MEN product, adjust filters, or import a catalog CSV.</p></div>`}
       </div>
       <div class="pagination">
-        <span>Page ${prodUi.page} of ${totalPages} (${filtered.length} products)</span>
+        <span>Page ${prodUi.page} of ${totalPages} (${filtered.length} product(s))</span>
         <div class="btn-row">
-          <button class="btn btn-sm btn-secondary" id="p-prev" ${prodUi.page <= 1 ? 'disabled' : ''}>Prev</button>
-          <button class="btn btn-sm btn-secondary" id="p-next" ${prodUi.page >= totalPages ? 'disabled' : ''}>Next</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="p-prev" ${prodUi.page <= 1 ? 'disabled' : ''}>Prev</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="p-next" ${prodUi.page >= totalPages ? 'disabled' : ''}>Next</button>
         </div>
       </div>
     </div>
   `;
 
-  bindLiveSearch(root, 'p-search', { btnId: 'p-search-btn', onSearch: (v) => { prodUi.search = v; prodUi.page = 1; return renderProducts(root, { app }); } });
+  bindLiveSearch(root, 'p-search', {
+    btnId: 'p-search-btn',
+    onSearch: (v) => { prodUi.search = v; prodUi.page = 1; return renderProducts(root, { app }); },
+    onEnter: (v) => {
+      const term = v.trim().toUpperCase();
+      const match = term ? allSkuRows.find(r => r.sku.toUpperCase() === term || r.barcode.toUpperCase() === term) : null;
+      if (match) {
+        app.toast(`Found: ${match.productTitle} (${match.colour} · ${match.size}) — Stock: ${match.qty}`, 'success', 4500);
+        openProductDetailsDrawer(match.productId, app, () => renderProducts(root, { app }));
+        return;
+      }
+      prodUi.search = v;
+      prodUi.page = 1;
+      return renderProducts(root, { app });
+    }
+  });
   ['p-cat:cat', 'p-brand:brand', 'p-status:status', 'p-stock:stock', 'p-sort:sort'].forEach(pair => {
     const [id, key] = pair.split(':');
     root.querySelector(`#${id}`).onchange = (e) => { prodUi[key] = e.target.value; prodUi.page = 1; renderProducts(root, { app }); };
@@ -492,7 +596,10 @@ export async function renderProducts(root, { app, params = {} }) {
     renderProducts(root, { app });
   });
   root.querySelectorAll('[data-pview]').forEach(el => {
-    el.onclick = () => openProductDetailsDrawer(el.dataset.pview, app, () => renderProducts(root, { app }));
+    el.onclick = (e) => {
+      if (e.target.closest('input[type="checkbox"]') || e.target.closest('.kebab-btn') || e.target.closest('.kebab-menu') || e.target.closest('button')) return;
+      openProductDetailsDrawer(el.dataset.pview, app, () => renderProducts(root, { app }));
+    };
   });
   root.querySelector('#bulk-clear')?.addEventListener('click', () => { prodUi.selected.clear(); renderProducts(root, { app }); });
 
@@ -500,6 +607,12 @@ export async function renderProducts(root, { app, params = {} }) {
     btn.onclick = async () => {
       const ids = [...prodUi.selected];
       const act = btn.dataset.bulk;
+      if (act === 'print-labels') {
+        const subset = ids.flatMap(id => skusByProduct.get(id) || []).slice(0, 60);
+        if (!subset.length) return app.toast('No SKUs to print for selected products.', 'warning');
+        triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${subset.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
+        return;
+      }
       if (act === 'delete') {
         const ok = await app.confirmDialog({ title: 'Delete Selected Products?', message: `Permanently delete <strong>${ids.length}</strong> product document(s)? This cannot be undone.`, confirmText: 'Delete All', danger: true });
         if (!ok) return;
@@ -529,11 +642,15 @@ export async function renderProducts(root, { app, params = {} }) {
     const id = key.replace('prod:', '');
     const p = state.cache.products.find(x => x.id === id);
     if (!p) return [];
+    const pSkus = skusByProduct.get(p.id) || buildSkuRows([p], getCostPrice);
     return [
-      { label: 'View Details', icon: 'eye', onClick: () => openProductDetailsDrawer(p.id, app, () => renderProducts(root, { app })) },
+      { label: 'View Details & SKUs', icon: 'eye', onClick: () => openProductDetailsDrawer(p.id, app, () => renderProducts(root, { app })) },
       { label: 'Edit Product', icon: 'edit', onClick: () => openProductModal(p, app, () => renderProducts(root, { app })) },
       { label: 'Duplicate Product', icon: 'copy', onClick: () => openProductModal({ ...p, id: null, title: `${p.title} (Copy)`, colour: '', slug: '' }, app, () => renderProducts(root, { app }), { isDuplicate: true }) },
-      { label: 'Print Labels', icon: 'printer', onClick: () => triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${buildSkuRows([p], getCostPrice).map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`) },
+      { label: 'Print Labels', icon: 'printer', onClick: () => {
+        if (!pSkus.length) return app.toast('No SKUs to print for this product.', 'warning');
+        triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${pSkus.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
+      } },
       { separator: true },
       {
         label: p.active !== false ? 'Deactivate' : 'Activate', icon: 'check',
@@ -560,17 +677,25 @@ export async function renderProducts(root, { app, params = {} }) {
     ];
   });
 
+  root.querySelector('#prod-scan-btn').onclick = () => openBarcodeScannerModal(root, app, allSkuRows);
+  root.querySelector('#prod-print-sheet').onclick = () => {
+    const subset = filtered.flatMap(p => skusByProduct.get(p.id) || []).slice(0, 60);
+    if (!subset.length) return app.toast('No SKUs to print.', 'warning');
+    triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${subset.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
+  };
   root.querySelector('#prod-add-btn').onclick = () => openProductModal(null, app, () => renderProducts(root, { app }));
   root.querySelector('#prod-export-btn').onclick = () => {
-    downloadCsv('xcmen-products', ['id', 'title', 'styleCode', 'colour', 'brand', 'category', 'price', 'costPrice', 'totalStock', 'sizeSystem', 'sizes', 'active', 'featured', 'slug'],
+    downloadCsv('xcmen-products', ['id', 'title', 'styleCode', 'colour', 'brand', 'category', 'price', 'costPrice', 'skuCount', 'totalStock', 'sizeSystem', 'sizes', 'skus', 'active', 'featured', 'slug'],
       filtered.map(p => ({
         id: p.id, title: p.title || '', styleCode: p.styleCode || '', colour: p.colour || '',
         brand: p.brandName || '', category: p.categoryName || '', price: p.price || 0,
-        costPrice: getCostPrice(p.id), totalStock: totalStockOf(p), sizeSystem: p.sizeSystem || 'Alpha',
+        costPrice: getCostPrice(p.id), skuCount: (skusByProduct.get(p.id) || []).length,
+        totalStock: totalStockOf(p), sizeSystem: p.sizeSystem || 'Alpha',
         sizes: sortSizeEntries(p.sizeStock || {}).map(([k, v]) => `${k}:${v}`).join('|'),
+        skus: (skusByProduct.get(p.id) || []).map(s => `${s.size}:${s.sku}`).join('|'),
         active: p.active !== false, featured: !!p.featured, slug: p.slug || ''
       })));
-    app.toast('Products exported to CSV.', 'success');
+    app.toast('Products & SKUs exported to CSV.', 'success');
   };
 }
 
@@ -940,264 +1065,6 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
     },
     onClose: () => draftCtl?.destroy()
   });
-}
-
-// ============================================================================
-// 2. SKU & BARCODE MANAGEMENT (Compact 1-Row-Per-Product Table + Drawer)
-// ============================================================================
-let skuSearch = '';
-let skuPage = 1;
-
-export async function renderSkus(root, { app }) {
-  const { state, fmtMoney, getCostPrice } = app;
-  const allRows = buildSkuRows(state.cache.products, getCostPrice);
-  const duplicates = findDuplicateSkus(state.cache.products);
-  const q = skuSearch.trim().toLowerCase();
-
-  // Build 1 row per individual product (no styleCode grouping)
-  const prodRows = state.cache.products.map(p => {
-    const pSkus = allRows.filter(r => r.productId === p.id);
-    const totalUnits = pSkus.reduce((s, r) => s + r.qty, 0);
-    return {
-      product: p,
-      productId: p.id,
-      styleCode: (p.styleCode || 'UNASSIGNED').toUpperCase(),
-      title: p.title || 'Untitled Product',
-      colour: p.colour || 'Standard',
-      colourHex: p.colourHex || '#141619',
-      category: p.categoryName || p.category || '—',
-      image: safeUrl((p.images || [])[0] || ''),
-      price: Number(p.price || 0),
-      skuCount: pSkus.length,
-      totalUnits,
-      skus: pSkus
-    };
-  }).filter(pr => {
-    if (!q) return true;
-    const hay = [pr.styleCode, pr.title, pr.colour, pr.category, ...pr.skus.map(s => `${s.sku} ${s.barcode} ${s.size}`)].join(' ').toLowerCase();
-    return hay.includes(q);
-  }).sort((a, b) => compareAlphaNum(a.styleCode, b.styleCode) || compareAlphaNum(a.title, b.title));
-  const skuPg = paginate(prodRows, skuPage);
-  skuPage = skuPg.page;
-  const pagedSkuRows = skuPg.rows;
-
-  const openProductSkuDrawer = (productId) => {
-    const p = state.cache.products.find(x => x.id === productId);
-    if (!p) return;
-    const pSkus = buildSkuRows([p], getCostPrice);
-    const sc = (p.styleCode || 'UNASSIGNED').toUpperCase();
-    const totalUnits = pSkus.reduce((s, r) => s + r.qty, 0);
-
-    app.openDrawer({
-      title: `SKUs & Barcodes — ${p.title || 'Product'}`,
-      subtitle: `${sc} · ${p.colour || 'Standard'} · ${pSkus.length} SKU(s) · ${fmtNum(totalUnits)} unit(s)`,
-      size: 'lg',
-      body: `
-        <div class="kv-grid mb-4">
-          <div><span>Style Code</span><span class="style-code-badge">${esc(sc)}</span></div>
-          <div><span>Colour</span><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</div>
-          <div><span>Price</span><strong class="tabular">${esc(fmtMoney(p.price || 0))}</strong></div>
-          <div><span>Total Stock</span><strong>${fmtNum(totalUnits)} unit(s)</strong></div>
-        </div>
-        <div class="panel">
-          <div class="panel-header"><h3>Size SKUs &amp; Code 128B Barcodes (XS → 3XL)</h3></div>
-          <div class="table-wrap">
-            <table class="data-table compact">
-              <thead><tr><th>Style Code</th><th>Size</th><th>SKU</th><th>Barcode</th><th class="num">Stock</th><th class="num">Price</th><th class="text-right">Print</th></tr></thead>
-              <tbody>
-                ${pSkus.length ? pSkus.map(r => `
-                  <tr>
-                    <td><span class="style-code-badge">${esc(r.styleCode)}</span></td>
-                    <td><span class="size-pill ${r.qty <= 0 ? 'out' : (r.qty <= r.reorder ? 'low' : 'ok')}">${esc(r.size)}</span></td>
-                    <td class="mono fw-600 text-xs">${esc(r.sku)}</td>
-                    <td style="width:165px">${renderCode128Svg(r.barcode, 28)}</td>
-                    <td class="num"><span class="badge ${r.qty <= 0 ? 'badge-danger' : (r.qty <= r.reorder ? 'badge-warning' : 'badge-success')}">${r.qty}</span></td>
-                    <td class="num">${esc(fmtMoney(r.price))}</td>
-                    <td class="text-right"><button type="button" class="btn btn-sm btn-secondary" data-sku-print="${esc(r.size)}">${icon('printer', 12)} Label</button></td>
-                  </tr>`).join('') : `<tr><td colspan="7" class="text-center text-muted" style="padding:14px">No SKUs configured.</td></tr>`}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      `,
-      footer: `
-        <button type="button" class="btn btn-secondary" id="skud-edit">${icon('edit', 14)} Edit Product</button>
-        <button type="button" class="btn btn-primary" id="skud-print-all">${icon('printer', 14)} Print All Labels</button>
-      `,
-      onMount: (body, footer) => {
-        body.querySelectorAll('[data-sku-print]').forEach(btn => {
-          btn.onclick = () => {
-            const item = pSkus.find(r => r.size === btn.dataset.skuPrint);
-            if (item) triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${renderBarcodeLabel(item, app)}</div></div>`);
-          };
-        });
-        footer.querySelector('#skud-print-all').onclick = () => {
-          if (!pSkus.length) return app.toast('No SKUs to print.', 'warning');
-          triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${pSkus.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
-        };
-        footer.querySelector('#skud-edit').onclick = () => {
-          app.closeDrawer();
-          openProductModal(p, app, () => renderSkus(root, { app }));
-        };
-      }
-    });
-  };
-
-  root.innerHTML = `
-    <div class="view-header">
-      <div class="view-header-meta"><h2>SKUs &amp; Barcodes</h2><p>${allRows.length} unique size-level SKUs across ${state.cache.products.length} product(s) · Click a row to view XS → 3XL SKUs &amp; Code 128B barcodes.</p></div>
-      <div class="btn-row">
-        <button class="btn btn-secondary" id="sku-scan-btn">${icon('camera', 15)} Scan Barcode</button>
-        <button class="btn btn-primary" id="sku-print-sheet">${icon('printer', 15)} Print Label Sheet</button>
-      </div>
-    </div>
-
-    ${duplicates.length ? `<div class="alert alert-danger"><strong>Duplicate SKU Alert:</strong> ${duplicates.map(([k, list]) => `<code class="mono">${esc(k)}</code> (${list.length} occurrences)`).join(', ')} — edit products to ensure uniqueness.</div>` : `<div class="alert alert-success">All ${allRows.length} size-level SKUs are unique across the catalog.</div>`}
-
-    <div class="panel mb-3">
-      <div class="toolbar" style="border-radius:var(--radius);border-bottom:0">
-        <div class="search-field">${icon('search', 14)}<input id="sku-search" type="search" placeholder="Scan or type style code, product, SKU, barcode…" value="${esc(skuSearch)}" /></div>
-        <span class="text-xs text-muted">Tip: USB barcode scanners work directly in this search box (press Enter to lookup).</span>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="table-wrap desktop-only-table">
-        <table class="data-table">
-          <thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">SKUs</th><th class="num">Total Stock</th><th class="num">Price</th><th class="text-right" style="width:52px"></th></tr></thead>
-          <tbody>
-            ${pagedSkuRows.length ? pagedSkuRows.map(pr => `
-              <tr class="clickable-row" data-skurow="${esc(pr.productId)}" style="cursor:pointer">
-                <td><span class="style-code-badge">${esc(pr.styleCode)}</span></td>
-                <td>
-                  <div class="cell-product">
-                    ${pr.image ? `<img class="thumb" src="${esc(pr.image)}" alt="${esc(pr.title)}" />` : `<div class="thumb-placeholder">IMG</div>`}
-                    <span class="fw-600 clickable-title clamp-2" title="${esc(pr.title)}">${esc(pr.title)}</span>
-                  </div>
-                </td>
-                <td class="text-sm"><span class="swatch" style="background:${esc(pr.colourHex)}"></span>${esc(pr.colour)}</td>
-                <td class="text-sm">${esc(pr.category)}</td>
-                <td class="num fw-600">${pr.skuCount}</td>
-                <td class="num"><span class="badge ${pr.totalUnits <= 0 ? 'badge-danger' : (pr.totalUnits <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(pr.totalUnits)}</span></td>
-                <td class="num fw-600">${esc(fmtMoney(pr.price))}</td>
-                <td class="text-right">${app.renderKebabTrigger(`skup:${pr.productId}`)}</td>
-              </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No matching products / SKUs</strong></div></td></tr>`}
-          </tbody>
-        </table>
-      </div>
-      <div class="mobile-card-list">
-        ${pagedSkuRows.length ? pagedSkuRows.map(pr => `
-          <div class="mobile-entity-card" data-skurow="${esc(pr.productId)}" style="cursor:pointer">
-            <div class="mec-head">
-              <div class="mec-head-left">
-                ${pr.image ? `<img class="mec-thumb" src="${esc(pr.image)}" alt="${esc(pr.title)}" />` : `<div class="mec-thumb-placeholder">IMG</div>`}
-                <div class="mec-title-wrap">
-                  <div class="mec-badges" style="margin-bottom:2px"><span class="style-code-badge">${esc(pr.styleCode)}</span></div>
-                  <strong class="clamp-2 text-sm">${esc(pr.title)}</strong>
-                  <span class="text-xs text-muted">${esc(pr.category)}</span>
-                </div>
-              </div>
-              <div class="mec-head-right">${app.renderKebabTrigger(`skup:${pr.productId}`)}</div>
-            </div>
-            <div class="mec-meta-row">
-              <span><span class="swatch" style="background:${esc(pr.colourHex)}"></span>${esc(pr.colour)}</span>
-              <strong class="tabular text-sm">${esc(fmtMoney(pr.price))}</strong>
-            </div>
-            <div class="mec-badges">
-              <span class="badge">${pr.skuCount} SKU(s)</span>
-              <span class="badge ${pr.totalUnits <= 0 ? 'badge-danger' : (pr.totalUnits <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(pr.totalUnits)} units</span>
-            </div>
-          </div>`).join('') : `<div class="empty-state"><strong>No matching products / SKUs</strong></div>`}
-      </div>
-      ${renderPaginationBar('sku', skuPg, 'product(s)')}
-    </div>
-  `;
-
-  bindPagination(root, 'sku', () => skuPage, (p) => { skuPage = p; }, () => renderSkus(root, { app }));
-  bindLiveSearch(root, 'sku-search', {
-    onSearch: (v) => { skuSearch = v; skuPage = 1; return renderSkus(root, { app }); },
-    onEnter: (v) => {
-      const term = v.trim().toUpperCase();
-      const match = allRows.find(r => r.sku.toUpperCase() === term || r.barcode.toUpperCase() === term);
-      if (match) {
-        app.toast(`Found: ${match.productTitle} (${match.colour} · ${match.size}) — Stock: ${match.qty}`, 'success', 4500);
-        openProductSkuDrawer(match.productId);
-      } else if (term) app.toast(`No SKU/barcode found for "${term}"`, 'warning');
-    }
-  });
-
-  root.querySelectorAll('[data-skurow]').forEach(tr => tr.onclick = (e) => {
-    if (e.target.closest('.kebab-btn') || e.target.closest('.kebab-menu') || e.target.closest('button')) return;
-    openProductSkuDrawer(tr.dataset.skurow);
-  });
-
-  app.bindKebabMenus(root, (key) => {
-    const prodId = key.replace('skup:', '');
-    const p = state.cache.products.find(x => x.id === prodId);
-    if (!p) return [];
-    const pSkus = buildSkuRows([p], getCostPrice);
-    return [
-      { label: 'View SKUs & Barcodes', icon: 'eye', onClick: () => openProductSkuDrawer(p.id) },
-      { label: 'Print Product Labels', icon: 'printer', onClick: () => triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${pSkus.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`) },
-      { label: 'Edit Product', icon: 'edit', onClick: () => openProductModal(p, app, () => renderSkus(root, { app })) }
-    ];
-  });
-
-  root.querySelector('#sku-print-sheet').onclick = () => {
-    const subset = prodRows.flatMap(pr => pr.skus).slice(0, 60);
-    if (!subset.length) return app.toast('No SKUs to print.', 'warning');
-    triggerPrintHtml(`<div class="print-doc"><div class="barcode-sheet">${subset.map(it => renderBarcodeLabel(it, app)).join('')}</div></div>`);
-  };
-
-  root.querySelector('#sku-scan-btn').onclick = () => {
-    let stream = null;
-    app.openModal({
-      title: 'Barcode Scanner',
-      subtitle: 'Uses native camera BarcodeDetector where supported, or enter/scan manually.',
-      body: `
-        <div id="scan-status" class="alert alert-info">Initializing camera…</div>
-        <video id="scan-video" class="scanner-video hidden" autoplay playsinline muted></video>
-        <div class="field mt-3"><label>Manual / USB Scanner Input</label><input id="scan-manual" type="text" placeholder="Scan or paste SKU barcode…" /></div>
-      `,
-      footer: `<button class="btn btn-primary" id="scan-lookup">Lookup SKU</button>`,
-      onMount: async (mb, mf) => {
-        const lookup = (code) => {
-          const term = String(code || '').trim().toUpperCase();
-          const hit = allRows.find(r => r.barcode.toUpperCase() === term || r.sku.toUpperCase() === term);
-          if (hit) {
-            skuSearch = hit.sku; app.closeModal();
-            app.toast(`Scanned: ${hit.productTitle} (${hit.colour}/${hit.size}) · Qty: ${hit.qty}`, 'success', 5000);
-            renderSkus(root, { app }).then(() => openProductSkuDrawer(hit.productId));
-          } else app.toast(`No product matches barcode "${term}"`, 'warning');
-        };
-        mf.querySelector('#scan-lookup').onclick = () => lookup(mb.querySelector('#scan-manual').value);
-        mb.querySelector('#scan-manual').onkeydown = (e) => { if (e.key === 'Enter') lookup(e.target.value); };
-        const status = mb.querySelector('#scan-status');
-        if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
-          status.className = 'alert alert-warning';
-          status.textContent = 'Camera BarcodeDetector is not supported by this browser. Use a USB scanner or type the SKU below.';
-          return;
-        }
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-          const video = mb.querySelector('#scan-video');
-          video.srcObject = stream; video.classList.remove('hidden');
-          status.textContent = 'Point camera at a Code 128 barcode…';
-          const detector = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'qr_code'] });
-          const tick = async () => {
-            if (!stream) return;
-            try { const found = await detector.detect(video); if (found.length) { lookup(found[0].rawValue); return; } } catch {}
-            requestAnimationFrame(tick);
-          };
-          tick();
-        } catch {
-          status.className = 'alert alert-warning';
-          status.textContent = 'Camera access denied or unavailable. Use manual/USB barcode input below.';
-        }
-      },
-      onClose: () => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
-    });
-  };
 }
 
 // ============================================================================
