@@ -633,11 +633,11 @@ export function renderCode128Svg(value, height = 46) {
 }
 
 // ---------- Responsive Pure-SVG Charts ----------
-export function renderLineChartSvg(points, { valuePrefix = '', color = '#141619', areaColor = 'rgba(180,123,43,0.14)' } = {}) {
+export function renderLineChartSvg(points, { valuePrefix = '', color = '#141619', areaColor = 'rgba(180,123,43,0.14)', height = 200 } = {}) {
   if (!points || !points.length) {
     return `<div class="empty-state" style="padding:28px"><p>No trend data in selected date range.</p></div>`;
   }
-  const W = 560, H = 200, padL = 48, padR = 14, padT = 16, padB = 30;
+  const W = 560, H = height, padL = 48, padR = 14, padT = 16, padB = 30;
   const maxVal = Math.max(1, ...points.map(p => Number(p.value || 0)));
   const niceMax = Math.ceil(maxVal / Math.pow(10, Math.floor(Math.log10(maxVal)) || 1)) * Math.pow(10, Math.floor(Math.log10(maxVal)) || 1);
   const plotW = W - padL - padR;
@@ -678,11 +678,11 @@ export function renderLineChartSvg(points, { valuePrefix = '', color = '#141619'
   </svg>`;
 }
 
-export function renderBarChartSvg(points, { color = '#b47b2b' } = {}) {
+export function renderBarChartSvg(points, { color = '#b47b2b', height = 190 } = {}) {
   if (!points || !points.length) {
     return `<div class="empty-state" style="padding:28px"><p>No data available.</p></div>`;
   }
-  const W = 560, H = 190, padL = 34, padR = 12, padT = 14, padB = 30;
+  const W = 560, H = height, padL = 34, padR = 12, padT = 14, padB = 30;
   const maxVal = Math.max(1, ...points.map(p => Number(p.value || 0)));
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
@@ -781,3 +781,47 @@ export function computeDateRange(preset, customStart = '', customEnd = '') {
   }
   return { start: null, end: null, label: 'All time' };
 }
+
+// ---------- Natural Alphanumeric Sorting & Pagination (12 / page) ----------
+export const DEFAULT_PAGE_SIZE = 12;
+
+export function compareAlphaNum(a, b) {
+  return String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export function paginate(items, page = 1, pageSize = DEFAULT_PAGE_SIZE) {
+  const list = Array.isArray(items) ? items : [];
+  const total = list.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  const start = (safePage - 1) * pageSize;
+  const rows = list.slice(start, start + pageSize);
+  return { page: safePage, totalPages, total, start, end: start + rows.length, rows };
+}
+
+export function renderPaginationBar(id, pg, noun = 'item(s)') {
+  if (!pg || pg.total <= 0) return '';
+  if (pg.totalPages <= 1) {
+    return `<div class="pagination"><span>Showing ${pg.total} ${esc(noun)}</span><span class="text-xs text-muted">Page 1 of 1</span></div>`;
+  }
+  return `
+    <div class="pagination">
+      <span>Showing ${pg.start + 1}–${pg.end} of ${pg.total} ${esc(noun)} · Page ${pg.page} of ${pg.totalPages}</span>
+      <div class="btn-row">
+        <button type="button" class="btn btn-sm btn-secondary" id="${esc(id)}-prev" ${pg.page <= 1 ? 'disabled' : ''}>Previous</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="${esc(id)}-next" ${pg.page >= pg.totalPages ? 'disabled' : ''}>Next</button>
+      </div>
+    </div>`;
+}
+
+export function bindPagination(root, id, getPage, setPage, rerender) {
+  root.querySelector(`#${id}-prev`)?.addEventListener('click', () => {
+    const cur = getPage();
+    if (cur > 1) { setPage(cur - 1); rerender(); }
+  });
+  root.querySelector(`#${id}-next`)?.addEventListener('click', () => {
+    setPage(getPage() + 1);
+    rerender();
+  });
+}
+

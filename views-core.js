@@ -11,7 +11,8 @@ import {
   esc, icon, fmtNum, fmtDate, fmtRelativeAge, toInputDate, badgeClassForStatus,
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
   computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId, sortSizes,
-  COURIER_OPTIONS, isLocalDelivery, RETURN_WINDOW_DAYS, getReturnWindowInfo, calcShippingFeeByState
+  COURIER_OPTIONS, isLocalDelivery, RETURN_WINDOW_DAYS, getReturnWindowInfo, calcShippingFeeByState,
+  DEFAULT_PAGE_SIZE, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
 
 // Shared helper to check if an order is inside the active date range
@@ -334,7 +335,7 @@ export async function renderDashboard(root, { app }) {
 
       <!-- Main Analytics Split -->
       <div class="dash-main-grid">
-        <div class="panel">
+        <div class="panel dash-trend-panel">
           <div class="panel-header">
             <div>
               <h3>${dashState.chartMode === 'revenue' ? 'Revenue Trend' : 'Order Volume Trend'}</h3>
@@ -345,12 +346,40 @@ export async function renderDashboard(root, { app }) {
               <button type="button" class="dash-seg-btn ${dashState.chartMode === 'orders' ? 'active' : ''}" data-cmode="orders">Orders</button>
             </div>
           </div>
-          <div class="panel-body">
-            <div class="chart-box">
+          <div class="panel-body dash-trend-body">
+            <div class="chart-box dash-trend-chart">
               ${dashState.chartMode === 'revenue'
-                ? renderLineChartSvg(revTrend, { valuePrefix: currency() })
-                : renderBarChartSvg(ordTrend)}
+                ? renderLineChartSvg(revTrend, { valuePrefix: currency(), height: 245 })
+                : renderBarChartSvg(ordTrend, { height: 245 })}
             </div>
+            ${(() => {
+              const pts = dashState.chartMode === 'revenue' ? revTrend : ordTrend;
+              const isRev = dashState.chartMode === 'revenue';
+              const total = pts.reduce((s, p) => s + Number(p.value || 0), 0);
+              const activeDays = pts.length;
+              const avg = activeDays ? total / activeDays : 0;
+              const peak = pts.reduce((best, p) => (!best || Number(p.value || 0) > Number(best.value || 0)) ? p : best, null);
+              const fmtVal = (v) => isRev ? fmtMoney(v) : `${fmtNum(Math.round(v * 10) / 10)}`;
+              return `
+                <div class="dash-trend-stats">
+                  <div class="dash-trend-stat">
+                    <span>Active Days</span>
+                    <strong>${fmtNum(activeDays)}</strong>
+                  </div>
+                  <div class="dash-trend-stat">
+                    <span>Daily Avg</span>
+                    <strong>${esc(isRev ? fmtMoney(avg) : `${avg.toFixed(1)} orders`)}</strong>
+                  </div>
+                  <div class="dash-trend-stat">
+                    <span>Best Day${peak ? ` (${esc(peak.label)})` : ''}</span>
+                    <strong>${peak ? esc(isRev ? fmtMoney(peak.value) : `${fmtNum(peak.value)} orders`) : '—'}</strong>
+                  </div>
+                  <div class="dash-trend-stat">
+                    <span>${isRev ? 'Range Revenue' : 'Range Orders'}</span>
+                    <strong>${esc(isRev ? fmtVal(total) : `${fmtNum(total)} orders`)}</strong>
+                  </div>
+                </div>`;
+            })()}
           </div>
         </div>
 
@@ -1049,7 +1078,7 @@ function openDispatchModal(o, app, onDone = () => {}) {
 export async function renderOrders(root, { app, params = {} }) {
   if (params.search !== undefined) { orderUi.search = params.search; orderUi.page = 1; }
   const { state, fmtMoney } = app;
-  const pageSize = 20;
+  const pageSize = DEFAULT_PAGE_SIZE;
   const allOrders = state.cache.orders;
   const existingIds = new Set(allOrders.map(o => o.id));
   orderUi.selected.forEach(id => { if (!existingIds.has(id)) orderUi.selected.delete(id); });
@@ -2354,6 +2383,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
 // 3. PAYMENTS, MANUAL UPI & COD COLLECTION VERIFICATION + REFUNDS
 // ============================================================================
 let payTab = 'upi';
+let payPage = 1;
 
 export async function renderPayments(root, { app }) {
   const { state, fmtMoney } = app;
@@ -2365,7 +2395,12 @@ export async function renderPayments(root, { app }) {
   const refunds = [];
   orders.forEach(o => (o.refunds || []).forEach(r => refunds.push({ ...r, orderId: o.id, orderNumber: o.orderNumber || o.id, customerName: o.customerName })));
 
-  const listForTab = payTab === 'upi' ? pendingUpi : (payTab === 'cod' ? pendingCod : (payTab === 'all_upi' ? upiOrders : codOrders));
+  refunds.sort((a, b) => (toDate(b.at)?.getTime() || 0) - (toDate(a.at)?.getTime() || 0));
+  const rawListForTab = payTab === 'upi' ? pendingUpi : (payTab === 'cod' ? pendingCod : (payTab === 'all_upi' ? upiOrders : codOrders));
+  const payPg = paginate(payTab === 'refunds' ? refunds : rawListForTab, payPage);
+  payPage = payPg.page;
+  const listForTab = payTab === 'refunds' ? [] : payPg.rows;
+  const pagedRefunds = payTab === 'refunds' ? payPg.rows : [];
 
   root.innerHTML = `
     <div class="view-header">
@@ -2392,7 +2427,7 @@ export async function renderPayments(root, { app }) {
           <table class="data-table">
             <thead><tr><th>Order</th><th>Customer</th><th class="num">Amount</th><th>Method</th><th>External Ref</th><th>Status</th><th>Date</th></tr></thead>
             <tbody>
-              ${refunds.length ? refunds.map(r => `
+              ${pagedRefunds.length ? pagedRefunds.map(r => `
                 <tr>
                   <td class="mono fw-600">${esc(r.orderNumber)}</td>
                   <td>${esc(r.customerName || '—')}</td>
@@ -2440,7 +2475,7 @@ export async function renderPayments(root, { app }) {
       </div>
       <div class="mobile-card-list">
         ${payTab === 'refunds' ? (
-          refunds.length ? refunds.map(r => `
+          pagedRefunds.length ? pagedRefunds.map(r => `
             <div class="mobile-entity-card">
               <div class="mec-head">
                 <div class="mec-title-wrap">
@@ -2504,10 +2539,12 @@ export async function renderPayments(root, { app }) {
             </div>`).join('') : `<div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div>`
         )}
       </div>
+      ${renderPaginationBar('pay', payPg, payTab === 'refunds' ? 'refund(s)' : 'order(s)')}
     </div>
   `;
 
-  root.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { payTab = b.dataset.ptab; renderPayments(root, { app }); });
+  root.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { payTab = b.dataset.ptab; payPage = 1; renderPayments(root, { app }); });
+  bindPagination(root, 'pay', () => payPage, (p) => { payPage = p; }, () => renderPayments(root, { app }));
   root.querySelectorAll('[data-pord]').forEach(el => el.onclick = () => openOrderDrawer(el.dataset.pord, app, () => renderPayments(root, { app })));
 
   const reviewUpi = (orderId, approve) => {
@@ -2676,7 +2713,7 @@ export async function renderPayments(root, { app }) {
 // ============================================================================
 // 4. SHIPMENTS & TRACKING (Kebab + Draft + Loading states)
 // ============================================================================
-let shipUi = { tab: 'ready', search: '', courier: '', selected: new Set() };
+let shipUi = { tab: 'ready', search: '', courier: '', selected: new Set(), page: 1 };
 
 export async function renderShipments(root, { app }) {
   const { state, fmtMoney } = app;
@@ -2723,7 +2760,10 @@ export async function renderShipments(root, { app }) {
     { id: 'all', label: 'All Dispatched' }
   ];
   const tabCounts = Object.fromEntries(tabs.map(t => [t.id, baseFiltered.filter(o => matchTab(o, t.id)).length]));
-  const rows = baseFiltered.filter(o => matchTab(o, shipUi.tab));
+  const filteredRows = baseFiltered.filter(o => matchTab(o, shipUi.tab));
+  const shipPg = paginate(filteredRows, shipUi.page);
+  shipUi.page = shipPg.page;
+  const rows = shipPg.rows;
   const allVisibleSelected = rows.length > 0 && rows.every(o => shipUi.selected.has(o.id));
   const selectedOrders = eligible.filter(o => shipUi.selected.has(o.id));
   const courierChoices = [...new Set([...COURIER_OPTIONS.filter(c => c !== 'Other'), ...eligible.map(o => o.shipment?.courier).filter(Boolean)])];
@@ -2860,12 +2900,14 @@ export async function renderShipments(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No shipments in this tab</strong><p>Confirmed orders move here automatically for dispatch and tracking.</p></div>`}
       </div>
+      ${renderPaginationBar('sh', shipPg, 'shipment(s)')}
     </div>
   `;
 
-  root.querySelectorAll('[data-shtab]').forEach(b => b.onclick = () => { shipUi.tab = b.dataset.shtab; renderShipments(root, { app }); });
-  root.querySelector('#sh-search').oninput = debounce((e) => { shipUi.search = e.target.value; renderShipments(root, { app }); }, 200);
-  root.querySelector('#sh-courier-filter').onchange = (e) => { shipUi.courier = e.target.value; renderShipments(root, { app }); };
+  root.querySelectorAll('[data-shtab]').forEach(b => b.onclick = () => { shipUi.tab = b.dataset.shtab; shipUi.page = 1; renderShipments(root, { app }); });
+  root.querySelector('#sh-search').oninput = debounce((e) => { shipUi.search = e.target.value; shipUi.page = 1; renderShipments(root, { app }); }, 200);
+  root.querySelector('#sh-courier-filter').onchange = (e) => { shipUi.courier = e.target.value; shipUi.page = 1; renderShipments(root, { app }); };
+  bindPagination(root, 'sh', () => shipUi.page, (p) => { shipUi.page = p; }, () => renderShipments(root, { app }));
   root.querySelector('#sh-export-manifest').onclick = () => exportCourierManifestCsv(rows, app);
 
   root.querySelector('#sh-sel-all').onchange = (e) => {
@@ -2914,7 +2956,7 @@ export async function renderShipments(root, { app }) {
 // 5. RETURNS & EXCHANGES (Kebab + Searchable Product Picker + Draft + Loader)
 // ============================================================================
 const RETURN_STATUSES = ['Requested','Approved','Rejected','Return In Transit','Received','Inspection','Exchange Processing','Refund Processing','Completed'];
-let retUi = { search: '', status: '' };
+let retUi = { search: '', status: '', page: 1 };
 
 export async function renderReturns(root, { app }) {
   const { state } = app;
@@ -2925,6 +2967,9 @@ export async function renderReturns(root, { app }) {
     return true;
   });
 
+  const retPg = paginate(filtered, retUi.page);
+  retUi.page = retPg.page;
+  const pagedReturns = retPg.rows;
   const ordersById = Object.fromEntries(state.cache.orders.map(o => [o.id, o]));
   const ordersByNum = Object.fromEntries(state.cache.orders.filter(o => o.orderNumber).map(o => [o.orderNumber, o]));
   const windowDays = state.store?.returnWindowDays || RETURN_WINDOW_DAYS;
@@ -2949,7 +2994,7 @@ export async function renderReturns(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Request / Order</th><th>Type</th><th>Customer</th><th>Item</th><th>7-Day Window</th><th>Condition</th><th>Restocked</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${filtered.length ? filtered.map(r => {
+            ${pagedReturns.length ? pagedReturns.map(r => {
               const linked = ordersById[r.orderId] || ordersByNum[r.orderNumber];
               const rw = linked ? getReturnWindowInfo(linked, windowDays) : null;
               const winHtml = !rw || !rw.delivered
@@ -2974,7 +3019,7 @@ export async function renderReturns(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${filtered.length ? filtered.map(r => {
+        ${pagedReturns.length ? pagedReturns.map(r => {
           const linked = ordersById[r.orderId] || ordersByNum[r.orderNumber];
           const rw = linked ? getReturnWindowInfo(linked, windowDays) : null;
           const winHtml = !rw || !rw.delivered
@@ -3002,11 +3047,13 @@ export async function renderReturns(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No return or exchange requests</strong></div>`}
       </div>
+      ${renderPaginationBar('ret', retPg, 'request(s)')}
     </div>
   `;
 
-  root.querySelector('#ret-search').oninput = debounce((e) => { retUi.search = e.target.value; renderReturns(root, { app }); }, 200);
-  root.querySelector('#ret-status').onchange = (e) => { retUi.status = e.target.value; renderReturns(root, { app }); };
+  root.querySelector('#ret-search').oninput = debounce((e) => { retUi.search = e.target.value; retUi.page = 1; renderReturns(root, { app }); }, 200);
+  root.querySelector('#ret-status').onchange = (e) => { retUi.status = e.target.value; retUi.page = 1; renderReturns(root, { app }); };
+  bindPagination(root, 'ret', () => retUi.page, (p) => { retUi.page = p; }, () => renderReturns(root, { app }));
   root.querySelector('#ret-export').onclick = () => {
     downloadCsv('xcmen-returns', ['id', 'orderId', 'type', 'customerName', 'productTitle', 'size', 'quantity', 'reason', 'itemCondition', 'status', 'restocked'], filtered);
     app.toast('Returns exported.', 'success');
@@ -3109,6 +3156,7 @@ export async function renderReturns(root, { app }) {
 // 6. CUSTOMER MANAGEMENT (Kebab + Loading states)
 // ============================================================================
 let custSearch = '';
+let custPage = 1;
 
 export async function renderCustomers(root, { app }) {
   const { state, fmtMoney } = app;
@@ -3130,7 +3178,10 @@ export async function renderCustomers(root, { app }) {
     const q = custSearch.trim().toLowerCase();
     if (!q) return true;
     return [u.name, u.displayName, u.email, u.phone].join(' ').toLowerCase().includes(q);
-  });
+  }).sort((a, b) => compareAlphaNum(a.name || a.displayName || a.email || '', b.name || b.displayName || b.email || ''));
+  const custPg = paginate(rows, custPage);
+  custPage = custPg.page;
+  const pagedCusts = custPg.rows;
 
   root.innerHTML = `
     <div class="view-header">
@@ -3145,7 +3196,7 @@ export async function renderCustomers(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Customer</th><th>Phone</th><th>Registered</th><th class="num">Orders</th><th class="num">Total Spend</th><th>Last Order</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${rows.length ? rows.map(u => `
+            ${pagedCusts.length ? pagedCusts.map(u => `
               <tr>
                 <td><strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.name || u.displayName || 'Customer')}</strong><div class="text-xs text-muted">${esc(u.email || '—')}</div></td>
                 <td>${esc(u.phone || '—')}</td>
@@ -3160,7 +3211,7 @@ export async function renderCustomers(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${rows.length ? rows.map(u => `
+        ${pagedCusts.length ? pagedCusts.map(u => `
           <div class="mobile-entity-card">
             <div class="mec-head">
               <div class="mec-title-wrap">
@@ -3180,10 +3231,12 @@ export async function renderCustomers(root, { app }) {
             </div>
           </div>`).join('') : `<div class="empty-state"><strong>No customers found</strong></div>`}
       </div>
+      ${renderPaginationBar('cust', custPg, 'customer(s)')}
     </div>
   `;
 
-  root.querySelector('#cust-search').oninput = debounce((e) => { custSearch = e.target.value; renderCustomers(root, { app }); }, 200);
+  root.querySelector('#cust-search').oninput = debounce((e) => { custSearch = e.target.value; custPage = 1; renderCustomers(root, { app }); }, 200);
+  bindPagination(root, 'cust', () => custPage, (p) => { custPage = p; }, () => renderCustomers(root, { app }));
   root.querySelector('#cust-export').onclick = () => {
     downloadCsv('xcmen-customers', ['id', 'name', 'email', 'phone', 'orders', 'totalSpent', 'status'],
       rows.map(u => ({ id: u.id, name: u.name || u.displayName || '', email: u.email || '', phone: u.phone || '', orders: u.computedOrders, totalSpent: u.computedSpent, status: u.status || 'Active' })));

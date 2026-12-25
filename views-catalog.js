@@ -14,7 +14,7 @@ import {
   esc, icon, fmtNum, fmtDate, toInputDate, slugify, generateSku, isValidImageUrl,
   safeUrl, badgeClassForStatus, SIZE_SYSTEMS, sortSizes, sortSizeEntries, sizeRank,
   MENSWEAR_COLORS, renderCode128Svg, triggerPrintHtml, parseCsv, downloadCsv,
-  debounce, whatsappLink
+  debounce, whatsappLink, DEFAULT_PAGE_SIZE, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
 
 // ---------- Helpers ----------
@@ -312,12 +312,12 @@ export function openProductInventoryDrawer(productId, app, onChanged = () => {})
 // ============================================================================
 // 1. PRODUCT MANAGEMENT
 // ============================================================================
-let prodUi = { search: '', cat: '', brand: '', status: '', stock: '', sort: 'newest', selected: new Set(), page: 1 };
+let prodUi = { search: '', cat: '', brand: '', status: '', stock: '', sort: 'style_asc', selected: new Set(), page: 1 };
 
 export async function renderProducts(root, { app, params = {} }) {
   if (params.search !== undefined) { prodUi.search = params.search; prodUi.page = 1; }
   const { state, fmtMoney, getCostPrice } = app;
-  const pageSize = 20;
+  const pageSize = DEFAULT_PAGE_SIZE;
 
   let filtered = state.cache.products.filter(p => {
     const q = prodUi.search.trim().toLowerCase();
@@ -341,8 +341,9 @@ export async function renderProducts(root, { app, params = {} }) {
     if (prodUi.sort === 'price_asc') return Number(a.price || 0) - Number(b.price || 0);
     if (prodUi.sort === 'price_desc') return Number(b.price || 0) - Number(a.price || 0);
     if (prodUi.sort === 'stock_asc') return totalStockOf(a) - totalStockOf(b);
-    if (prodUi.sort === 'title') return String(a.title || '').localeCompare(String(b.title || ''));
-    return (toDate(b.updatedAt || b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.updatedAt || a.createdAt || a.createdAtMs)?.getTime() || 0);
+    if (prodUi.sort === 'title') return compareAlphaNum(a.title, b.title) || compareAlphaNum(a.styleCode, b.styleCode);
+    if (prodUi.sort === 'newest') return (toDate(b.updatedAt || b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.updatedAt || a.createdAt || a.createdAtMs)?.getTime() || 0);
+    return compareAlphaNum(a.styleCode, b.styleCode) || compareAlphaNum(a.title, b.title);
   });
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -372,8 +373,8 @@ export async function renderProducts(root, { app, params = {} }) {
         </div>` : ''}
       <div class="toolbar">
         <div class="search-field">${icon('search', 14)}<input id="p-search" type="search" placeholder="Title, style code, SKU, colour…" value="${esc(prodUi.search)}" /></div>
-        <select id="p-cat"><option value="">All Categories</option>${state.cache.categories.map(c => `<option value="${esc(c.id)}" ${prodUi.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-        <select id="p-brand"><option value="">All Brands</option>${state.cache.brands.map(b => `<option value="${esc(b.id)}" ${prodUi.brand === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+        <select id="p-cat"><option value="">All Categories</option>${[...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name)).map(c => `<option value="${esc(c.id)}" ${prodUi.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+        <select id="p-brand"><option value="">All Brands</option>${[...state.cache.brands].sort((a, b) => compareAlphaNum(a.name, b.name)).map(b => `<option value="${esc(b.id)}" ${prodUi.brand === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
         <select id="p-status">
           <option value="">All Status</option>
           <option value="active" ${prodUi.status === 'active' ? 'selected' : ''}>Active</option>
@@ -387,8 +388,9 @@ export async function renderProducts(root, { app, params = {} }) {
           <option value="out" ${prodUi.stock === 'out' ? 'selected' : ''}>Out of Stock</option>
         </select>
         <select id="p-sort">
-          <option value="newest" ${prodUi.sort === 'newest' ? 'selected' : ''}>Newest</option>
+          <option value="style_asc" ${prodUi.sort === 'style_asc' ? 'selected' : ''}>Style Code A–Z</option>
           <option value="title" ${prodUi.sort === 'title' ? 'selected' : ''}>Name A–Z</option>
+          <option value="newest" ${prodUi.sort === 'newest' ? 'selected' : ''}>Newest</option>
           <option value="price_asc" ${prodUi.sort === 'price_asc' ? 'selected' : ''}>Price Low–High</option>
           <option value="price_desc" ${prodUi.sort === 'price_desc' ? 'selected' : ''}>Price High–Low</option>
           <option value="stock_asc" ${prodUi.sort === 'stock_asc' ? 'selected' : ''}>Stock Low–High</option>
@@ -944,6 +946,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
 // 2. SKU & BARCODE MANAGEMENT (Compact 1-Row-Per-Product Table + Drawer)
 // ============================================================================
 let skuSearch = '';
+let skuPage = 1;
 
 export async function renderSkus(root, { app }) {
   const { state, fmtMoney, getCostPrice } = app;
@@ -973,7 +976,10 @@ export async function renderSkus(root, { app }) {
     if (!q) return true;
     const hay = [pr.styleCode, pr.title, pr.colour, pr.category, ...pr.skus.map(s => `${s.sku} ${s.barcode} ${s.size}`)].join(' ').toLowerCase();
     return hay.includes(q);
-  }).sort((a, b) => a.styleCode.localeCompare(b.styleCode) || a.title.localeCompare(b.title));
+  }).sort((a, b) => compareAlphaNum(a.styleCode, b.styleCode) || compareAlphaNum(a.title, b.title));
+  const skuPg = paginate(prodRows, skuPage);
+  skuPage = skuPg.page;
+  const pagedSkuRows = skuPg.rows;
 
   const openProductSkuDrawer = (productId) => {
     const p = state.cache.products.find(x => x.id === productId);
@@ -1060,7 +1066,7 @@ export async function renderSkus(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">SKUs</th><th class="num">Total Stock</th><th class="num">Price</th><th class="text-right" style="width:52px"></th></tr></thead>
           <tbody>
-            ${prodRows.length ? prodRows.map(pr => `
+            ${pagedSkuRows.length ? pagedSkuRows.map(pr => `
               <tr class="clickable-row" data-skurow="${esc(pr.productId)}" style="cursor:pointer">
                 <td><span class="style-code-badge">${esc(pr.styleCode)}</span></td>
                 <td>
@@ -1080,7 +1086,7 @@ export async function renderSkus(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${prodRows.length ? prodRows.map(pr => `
+        ${pagedSkuRows.length ? pagedSkuRows.map(pr => `
           <div class="mobile-entity-card" data-skurow="${esc(pr.productId)}" style="cursor:pointer">
             <div class="mec-head">
               <div class="mec-head-left">
@@ -1103,11 +1109,13 @@ export async function renderSkus(root, { app }) {
             </div>
           </div>`).join('') : `<div class="empty-state"><strong>No matching products / SKUs</strong></div>`}
       </div>
+      ${renderPaginationBar('sku', skuPg, 'product(s)')}
     </div>
   `;
 
   const searchInp = root.querySelector('#sku-search');
-  searchInp.oninput = debounce((e) => { skuSearch = e.target.value; renderSkus(root, { app }); }, 200);
+  searchInp.oninput = debounce((e) => { skuSearch = e.target.value; skuPage = 1; renderSkus(root, { app }); }, 200);
+  bindPagination(root, 'sku', () => skuPage, (p) => { skuPage = p; }, () => renderSkus(root, { app }));
   searchInp.onkeydown = (e) => {
     if (e.key === 'Enter') {
       const term = searchInp.value.trim().toUpperCase();
@@ -1196,9 +1204,13 @@ export async function renderSkus(root, { app }) {
 // ============================================================================
 // 4. CATEGORY MANAGEMENT (Kebab + Draft + Loading states)
 // ============================================================================
+let catPage = 1;
 export async function renderCategories(root, { app }) {
   const { state } = app;
-  const cats = state.cache.categories;
+  const cats = [...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name));
+  const catPg = paginate(cats, catPage);
+  catPage = catPg.page;
+  const pagedCats = catPg.rows;
   const prodCount = (id, name) => {
     const list = state.cache.products.filter(p => p.categoryId === id || p.categoryName === name);
     return { total: list.length, active: list.filter(p => p.active !== false).length, inactive: list.filter(p => p.active === false).length };
@@ -1217,10 +1229,10 @@ export async function renderCategories(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Order</th><th>Category</th><th>Slug</th><th class="num">Products (Act / Inact)</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${cats.length ? cats.map((c, idx) => {
+            ${pagedCats.length ? pagedCats.map((c, idx) => {
               const cnt = prodCount(c.id, c.name);
               return `<tr>
-                <td class="mono text-xs">${idx + 1}</td>
+                <td class="mono text-xs">${c.sortOrder ?? catPg.start + idx + 1}</td>
                 <td><div class="cell-product">${c.imageUrl ? `<img class="thumb sq" src="${esc(safeUrl(c.imageUrl))}" alt="${esc(c.name)}" />` : `<div class="thumb-placeholder sq">CAT</div>`}<div><strong>${esc(c.name)}</strong><div class="text-xs text-muted truncate" style="max-width:240px">${esc(c.description || '')}</div></div></div></td>
                 <td class="mono text-xs">${esc(c.slug || '')}</td>
                 <td class="num">${cnt.total} <span class="text-muted text-xs">(${cnt.active} / ${cnt.inactive})</span></td>
@@ -1232,7 +1244,7 @@ export async function renderCategories(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${cats.length ? cats.map((c, idx) => {
+        ${pagedCats.length ? pagedCats.map((c, idx) => {
           const cnt = prodCount(c.id, c.name);
           return `
           <div class="mobile-entity-card">
@@ -1241,7 +1253,7 @@ export async function renderCategories(root, { app }) {
                 ${c.imageUrl ? `<img class="mec-thumb" style="height:46px" src="${esc(safeUrl(c.imageUrl))}" alt="${esc(c.name)}" />` : `<div class="mec-thumb-placeholder" style="height:46px">CAT</div>`}
                 <div class="mec-title-wrap">
                   <strong>${esc(c.name)}</strong>
-                  <span class="mono text-xs text-muted">#${idx + 1} · ${esc(c.slug || '')}</span>
+                  <span class="mono text-xs text-muted">#${c.sortOrder ?? catPg.start + idx + 1} · ${esc(c.slug || '')}</span>
                 </div>
               </div>
               <div class="mec-head-right">${app.renderKebabTrigger(`cat:${c.id}`)}</div>
@@ -1254,8 +1266,10 @@ export async function renderCategories(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No categories configured</strong><p>Click "Seed Initial 9 Categories" to populate menswear categories.</p></div>`}
       </div>
+      ${renderPaginationBar('cat', catPg, 'category(s)')}
     </div>
   `;
+  bindPagination(root, 'cat', () => catPage, (p) => { catPage = p; }, () => renderCategories(root, { app }));
 
   root.querySelector('#cat-seed-btn').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
     try {
@@ -1387,11 +1401,15 @@ export async function renderCategories(root, { app }) {
 // 5. BRAND MANAGEMENT (With Search Bar + Kebab + Draft)
 // ============================================================================
 let brandSearch = '';
+let brandPage = 1;
 
 export async function renderBrands(root, { app }) {
   const { state } = app;
   const q = brandSearch.trim().toLowerCase();
-  const brands = state.cache.brands.filter(b => !q || [b.name, b.description].join(' ').toLowerCase().includes(q));
+  const brands = state.cache.brands.filter(b => !q || [b.name, b.description].join(' ').toLowerCase().includes(q)).sort((a, b) => compareAlphaNum(a.name, b.name));
+  const brandPg = paginate(brands, brandPage);
+  brandPage = brandPg.page;
+  const pagedBrands = brandPg.rows;
 
   root.innerHTML = `
     <div class="view-header">
@@ -1406,7 +1424,7 @@ export async function renderBrands(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Brand</th><th>Description</th><th class="num">Products</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${brands.length ? brands.map(b => {
+            ${pagedBrands.length ? pagedBrands.map(b => {
               const cnt = state.cache.products.filter(p => p.brandId === b.id || p.brandName === b.name).length;
               return `<tr>
                 <td><div class="cell-product">${b.logoUrl ? `<img class="thumb sq" src="${esc(safeUrl(b.logoUrl))}" alt="${esc(b.name)}" />` : `<div class="thumb-placeholder sq">BR</div>`}<strong>${esc(b.name)}</strong></div></td>
@@ -1420,7 +1438,7 @@ export async function renderBrands(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${brands.length ? brands.map(b => {
+        ${pagedBrands.length ? pagedBrands.map(b => {
           const cnt = state.cache.products.filter(p => p.brandId === b.id || p.brandName === b.name).length;
           return `
           <div class="mobile-entity-card">
@@ -1441,10 +1459,12 @@ export async function renderBrands(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No matching brands</strong><p>Add your house label or adjust your search.</p></div>`}
       </div>
+      ${renderPaginationBar('br', brandPg, 'brand(s)')}
     </div>
   `;
 
-  root.querySelector('#br-search').oninput = debounce((e) => { brandSearch = e.target.value; renderBrands(root, { app }); }, 200);
+  root.querySelector('#br-search').oninput = debounce((e) => { brandSearch = e.target.value; brandPage = 1; renderBrands(root, { app }); }, 200);
+  bindPagination(root, 'br', () => brandPage, (p) => { brandPage = p; }, () => renderBrands(root, { app }));
 
   const openBrandModal = (b = null) => {
     const draftKey = b ? `brand:${b.id}` : 'brand:new';
@@ -1520,6 +1540,7 @@ export async function renderBrands(root, { app }) {
 // ============================================================================
 let invTab = 'stock';
 let invSearch = '';
+let invPage = 1;
 
 export async function renderInventory(root, { app }) {
   const { state, fmtMoney, getCostPrice } = app;
@@ -1527,7 +1548,7 @@ export async function renderInventory(root, { app }) {
   const rows = buildSkuRows(state.cache.products, getCostPrice);
   const q = invSearch.trim().toLowerCase();
   const filteredRows = rows.filter(r => !q || [r.productTitle, r.styleCode, r.sku, r.colour, r.category, r.size].join(' ').toLowerCase().includes(q));
-  const alertRows = filteredRows.filter(r => r.qty <= r.reorder).sort((a, b) => a.qty - b.qty || a.styleCode.localeCompare(b.styleCode) || sizeRank(a.size) - sizeRank(b.size));
+  const alertRows = filteredRows.filter(r => r.qty <= r.reorder).sort((a, b) => compareAlphaNum(a.styleCode, b.styleCode) || sizeRank(a.size) - sizeRank(b.size) || compareAlphaNum(a.sku, b.sku));
   const allAlertsCount = rows.filter(r => r.qty <= r.reorder).length;
 
   // Build 1 row per individual product (no styleCode grouping)
@@ -1555,12 +1576,17 @@ export async function renderInventory(root, { app }) {
       rows: pRows
     };
   }).filter(s => !q || [s.title, s.styleCode, s.colour, s.category, ...s.rows.map(r => r.sku)].join(' ').toLowerCase().includes(q))
-    .sort((a, b) => a.styleCode.localeCompare(b.styleCode) || a.title.localeCompare(b.title));
+    .sort((a, b) => compareAlphaNum(a.styleCode, b.styleCode) || compareAlphaNum(a.title, b.title));
 
   const logs = state.cache.inventoryLogs.filter(l => {
     const sc = l.styleCode || prodById[l.productId]?.styleCode || '';
     return !q || [sc, l.productTitle, l.sku, l.reason, l.movementType, l.adminEmail].join(' ').toLowerCase().includes(q);
   });
+  const invPg = paginate(invTab === 'logs' ? logs : (invTab === 'alerts' ? alertRows : prodSummaries), invPage);
+  invPage = invPg.page;
+  const pagedLogs = invTab === 'logs' ? invPg.rows : [];
+  const pagedAlerts = invTab === 'alerts' ? invPg.rows : [];
+  const pagedSummaries = invTab === 'stock' ? invPg.rows : [];
 
   root.innerHTML = `
     <div class="view-header">
@@ -1586,7 +1612,7 @@ export async function renderInventory(root, { app }) {
           <table class="data-table">
             <thead><tr><th>Style Code</th><th>Timestamp</th><th>Type</th><th>Product / SKU</th><th>Size</th><th class="num">Prev</th><th class="num">Change</th><th class="num">New</th><th>Reason / Admin</th></tr></thead>
             <tbody>
-              ${logs.length ? logs.map(l => {
+              ${pagedLogs.length ? pagedLogs.map(l => {
                 const sc = (l.styleCode || prodById[l.productId]?.styleCode || '—').toUpperCase();
                 return `
                 <tr>
@@ -1605,7 +1631,7 @@ export async function renderInventory(root, { app }) {
           </table>
         </div>
         <div class="mobile-card-list">
-          ${logs.length ? logs.map(l => {
+          ${pagedLogs.length ? pagedLogs.map(l => {
             const sc = (l.styleCode || prodById[l.productId]?.styleCode || '—').toUpperCase();
             return `
             <div class="mobile-entity-card">
@@ -1629,6 +1655,7 @@ export async function renderInventory(root, { app }) {
             </div>`;
           }).join('') : `<div class="empty-state"><strong>No stock movements recorded yet</strong></div>`}
         </div>
+        ${renderPaginationBar('inv', invPg, 'log entry(s)')}
       </div>
     ` : invTab === 'alerts' ? `
       <div class="panel">
@@ -1636,7 +1663,7 @@ export async function renderInventory(root, { app }) {
           <table class="data-table">
             <thead><tr><th>Style Code</th><th>Product</th><th>SKU</th><th>Colour</th><th>Size</th><th class="num">Stock</th><th class="num">Reorder</th><th class="num">Cost</th><th class="num">Value</th><th class="text-right" style="width:52px"></th></tr></thead>
             <tbody>
-              ${alertRows.length ? alertRows.map(r => `
+              ${pagedAlerts.length ? pagedAlerts.map(r => `
                 <tr>
                   <td><span class="style-code-badge">${esc(r.styleCode)}</span></td>
                   <td><span class="fw-600 clickable-title clamp-2" title="${esc(r.productTitle)}" data-iview="${esc(r.productId)}">${esc(r.productTitle)}</span></td>
@@ -1653,7 +1680,7 @@ export async function renderInventory(root, { app }) {
           </table>
         </div>
         <div class="mobile-card-list">
-          ${alertRows.length ? alertRows.map(r => `
+          ${pagedAlerts.length ? pagedAlerts.map(r => `
             <div class="mobile-entity-card">
               <div class="mec-head">
                 <div class="mec-title-wrap">
@@ -1676,6 +1703,7 @@ export async function renderInventory(root, { app }) {
               </div>
             </div>`).join('') : `<div class="empty-state"><strong>No low-stock alerts!</strong><p>All sizes are currently above their reorder levels.</p></div>`}
         </div>
+        ${renderPaginationBar('inv', invPg, 'alert(s)')}
       </div>
     ` : `
       <div class="panel">
@@ -1683,7 +1711,7 @@ export async function renderInventory(root, { app }) {
           <table class="data-table">
             <thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">Sizes</th><th class="num">Total Stock</th><th>Alerts</th><th class="num">Stock Value</th><th>Updated</th><th class="text-right" style="width:52px"></th></tr></thead>
             <tbody>
-              ${prodSummaries.length ? prodSummaries.map(s => `
+              ${pagedSummaries.length ? pagedSummaries.map(s => `
                 <tr class="clickable-row" data-invrow="${esc(s.productId)}" style="cursor:pointer">
                   <td><span class="style-code-badge">${esc(s.styleCode)}</span></td>
                   <td>
@@ -1705,7 +1733,7 @@ export async function renderInventory(root, { app }) {
           </table>
         </div>
         <div class="mobile-card-list">
-          ${prodSummaries.length ? prodSummaries.map(s => `
+          ${pagedSummaries.length ? pagedSummaries.map(s => `
             <div class="mobile-entity-card" data-invrow="${esc(s.productId)}" style="cursor:pointer">
               <div class="mec-head">
                 <div class="mec-head-left">
@@ -1728,12 +1756,14 @@ export async function renderInventory(root, { app }) {
               </div>
             </div>`).join('') : `<div class="empty-state"><strong>No inventory rows</strong></div>`}
         </div>
+        ${renderPaginationBar('inv', invPg, 'product(s)')}
       </div>
     `}
   `;
 
-  root.querySelectorAll('[data-itab]').forEach(b => b.onclick = () => { invTab = b.dataset.itab; renderInventory(root, { app }); });
-  root.querySelector('#inv-search').oninput = debounce((e) => { invSearch = e.target.value; renderInventory(root, { app }); }, 200);
+  root.querySelectorAll('[data-itab]').forEach(b => b.onclick = () => { invTab = b.dataset.itab; invPage = 1; renderInventory(root, { app }); });
+  root.querySelector('#inv-search').oninput = debounce((e) => { invSearch = e.target.value; invPage = 1; renderInventory(root, { app }); }, 200);
+  bindPagination(root, 'inv', () => invPage, (p) => { invPage = p; }, () => renderInventory(root, { app }));
   root.querySelector('#inv-export').onclick = () => {
     downloadCsv('xcmen-inventory', ['styleCode', 'productTitle', 'sku', 'colour', 'category', 'size', 'qty', 'reorder', 'cost', 'stockValue'], rows);
     app.toast('Inventory exported to CSV.', 'success');
@@ -1765,11 +1795,15 @@ export async function renderInventory(root, { app }) {
 // 7. SUPPLIERS (With Search Bar + Kebab + Draft)
 // ============================================================================
 let supSearch = '';
+let supPage = 1;
 
 export async function renderSuppliers(root, { app }) {
   const { state } = app;
   const q = supSearch.trim().toLowerCase();
-  const list = state.cache.suppliers.filter(s => !q || [s.name, s.contactPerson, s.phone, s.whatsapp, s.email, s.notes].join(' ').toLowerCase().includes(q));
+  const list = state.cache.suppliers.filter(s => !q || [s.name, s.contactPerson, s.phone, s.whatsapp, s.email, s.notes].join(' ').toLowerCase().includes(q)).sort((a, b) => compareAlphaNum(a.name, b.name));
+  const supPg = paginate(list, supPage);
+  supPage = supPg.page;
+  const pagedSups = supPg.rows;
 
   root.innerHTML = `
     <div class="view-header">
@@ -1787,7 +1821,7 @@ export async function renderSuppliers(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Supplier</th><th>Contact Person</th><th>Phone / WhatsApp</th><th>Email</th><th>PO Count</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${list.length ? list.map(s => {
+            ${pagedSups.length ? pagedSups.map(s => {
               const pos = state.cache.purchaseOrders.filter(po => po.supplierId === s.id).length;
               return `<tr>
                 <td><strong>${esc(s.name)}</strong></td>
@@ -1803,7 +1837,7 @@ export async function renderSuppliers(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${list.length ? list.map(s => {
+        ${pagedSups.length ? pagedSups.map(s => {
           const pos = state.cache.purchaseOrders.filter(po => po.supplierId === s.id).length;
           return `
           <div class="mobile-entity-card">
@@ -1825,10 +1859,12 @@ export async function renderSuppliers(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No matching suppliers</strong></div>`}
       </div>
+      ${renderPaginationBar('sup', supPg, 'supplier(s)')}
     </div>
   `;
 
-  root.querySelector('#sup-search').oninput = debounce((e) => { supSearch = e.target.value; renderSuppliers(root, { app }); }, 200);
+  root.querySelector('#sup-search').oninput = debounce((e) => { supSearch = e.target.value; supPage = 1; renderSuppliers(root, { app }); }, 200);
+  bindPagination(root, 'sup', () => supPage, (p) => { supPage = p; }, () => renderSuppliers(root, { app }));
 
   const openSupModal = (s = null) => {
     const draftKey = s ? `supplier:${s.id}` : 'supplier:new';
@@ -1918,6 +1954,7 @@ export async function renderSuppliers(root, { app }) {
 // 8. PURCHASE ORDERS (PO Details Sidebar + Searchable Picker + Kebab + Draft)
 // ============================================================================
 let poSearch = '';
+let poPage = 1;
 
 export async function renderPurchaseOrders(root, { app }) {
   const { state, fmtMoney } = app;
@@ -1928,6 +1965,9 @@ export async function renderPurchaseOrders(root, { app }) {
     const itemText = (po.items || []).map(i => `${i.styleCode || prodById[i.productId]?.styleCode || ''} ${i.productTitle} ${i.colour} ${i.size}`).join(' ');
     return [po.poNumber, po.supplierName, po.status, po.notes, itemText].join(' ').toLowerCase().includes(q);
   });
+  const poPg = paginate(pos, poPage);
+  poPage = poPg.page;
+  const pagedPos = poPg.rows;
 
   root.innerHTML = `
     <div class="view-header">
@@ -1945,7 +1985,7 @@ export async function renderPurchaseOrders(root, { app }) {
         <table class="data-table">
           <thead><tr><th>PO #</th><th>Supplier</th><th>Date</th><th>Expected</th><th class="num">Units</th><th class="num">Total</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${pos.length ? pos.map(po => {
+            ${pagedPos.length ? pagedPos.map(po => {
               const totalOrd = (po.items || []).reduce((s, i) => s + Number(i.orderedQty || 0), 0);
               const totalRec = (po.items || []).reduce((s, i) => s + Number(i.receivedQty || 0), 0);
               return `<tr>
@@ -1963,7 +2003,7 @@ export async function renderPurchaseOrders(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${pos.length ? pos.map(po => {
+        ${pagedPos.length ? pagedPos.map(po => {
           const totalOrd = (po.items || []).reduce((s, i) => s + Number(i.orderedQty || 0), 0);
           const totalRec = (po.items || []).reduce((s, i) => s + Number(i.receivedQty || 0), 0);
           return `
@@ -1989,10 +2029,12 @@ export async function renderPurchaseOrders(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No matching purchase orders</strong></div>`}
       </div>
+      ${renderPaginationBar('po', poPg, 'PO(s)')}
     </div>
   `;
 
-  root.querySelector('#po-search').oninput = debounce((e) => { poSearch = e.target.value; renderPurchaseOrders(root, { app }); }, 200);
+  root.querySelector('#po-search').oninput = debounce((e) => { poSearch = e.target.value; poPage = 1; renderPurchaseOrders(root, { app }); }, 200);
+  bindPagination(root, 'po', () => poPage, (p) => { poPage = p; }, () => renderPurchaseOrders(root, { app }));
   root.querySelector('#po-export').onclick = () => downloadCsv('xcmen-purchase-orders', ['poNumber', 'supplierName', 'orderDate', 'expectedDeliveryDate', 'totalCost', 'status'], pos);
 
   const openReceiveModal = (po) => {

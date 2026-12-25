@@ -10,15 +10,19 @@ import {
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
   renderTemplate, whatsappLink, downloadCsv, debounce, safeUrl, computeDateRange,
-  PRESET_POLICIES
+  PRESET_POLICIES, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
 
 // ============================================================================
 // 1. COUPONS (`coupons/{UPPERCASE_CODE}` for exact-doc storefront validation)
 // ============================================================================
+let cpPage = 1;
 export async function renderCoupons(root, { app }) {
   const { state, fmtMoney } = app;
-  const list = state.cache.coupons;
+  const list = [...state.cache.coupons].sort((a, b) => compareAlphaNum(a.code || a.id, b.code || b.id));
+  const cpPg = paginate(list, cpPage);
+  cpPage = cpPg.page;
+  const pagedCps = cpPg.rows;
 
   root.innerHTML = `
     <div class="view-header">
@@ -30,7 +34,7 @@ export async function renderCoupons(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Code</th><th>Discount</th><th>Min Order</th><th>Usage</th><th>Expiry</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${list.length ? list.map(c => {
+            ${pagedCps.length ? pagedCps.map(c => {
               const expired = c.expiryDate && new Date(c.expiryDate + 'T23:59:59') < new Date();
               return `<tr>
                 <td class="mono fw-700">${esc(c.code || c.id)}</td>
@@ -46,7 +50,7 @@ export async function renderCoupons(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${list.length ? list.map(c => {
+        ${pagedCps.length ? pagedCps.map(c => {
           const expired = c.expiryDate && new Date(c.expiryDate + 'T23:59:59') < new Date();
           return `
           <div class="mobile-entity-card">
@@ -68,8 +72,10 @@ export async function renderCoupons(root, { app }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No coupons created</strong></div>`}
       </div>
+      ${renderPaginationBar('cp', cpPg, 'coupon(s)')}
     </div>
   `;
+  bindPagination(root, 'cp', () => cpPage, (p) => { cpPage = p; }, () => renderCoupons(root, { app }));
 
   const openCouponModal = (c = null) => {
     const draftKey = c ? `coupon:${c.id}` : 'coupon:new';
@@ -448,7 +454,7 @@ export async function renderHomepage(root, { app }) {
           <table class="data-table compact">
             <thead><tr><th style="width:44px">Show</th><th>Category</th><th class="text-right">Status</th></tr></thead>
             <tbody>
-              ${state.cache.categories.length ? state.cache.categories.map(c => `<tr>
+              ${state.cache.categories.length ? [...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name)).map(c => `<tr>
                 <td><input type="checkbox" data-fcat="${esc(c.id)}" ${(hp.featuredCategoryIds || []).includes(c.id) ? 'checked' : ''} /></td>
                 <td><strong>${esc(c.name)}</strong></td>
                 <td class="text-right"><span class="badge ${c.active !== false ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span></td>
@@ -1036,9 +1042,13 @@ export async function renderStoreSettings(root, { app }) {
 // ============================================================================
 // 5. SHIPPING ZONES & PIN CODE RESTRICTIONS (Kebab + Draft + Loader)
 // ============================================================================
+let szPage = 1;
 export async function renderShippingZones(root, { app }) {
   const { state, fmtMoney } = app;
-  const zones = state.cache.shippingZones;
+  const zones = [...state.cache.shippingZones].sort((a, b) => compareAlphaNum(a.name, b.name));
+  const szPg = paginate(zones, szPage);
+  szPage = szPg.page;
+  const pagedZones = szPg.rows;
 
   root.innerHTML = `
     <div class="view-header">
@@ -1060,7 +1070,7 @@ export async function renderShippingZones(root, { app }) {
         <table class="data-table">
           <thead><tr><th>Zone Name</th><th>Supported PINs</th><th>Blocked PINs</th><th class="num">Fee</th><th class="num">Free Above</th><th>ETA</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${zones.length ? zones.map(z => `<tr>
+            ${pagedZones.length ? pagedZones.map(z => `<tr>
               <td><strong>${esc(z.name)}</strong></td>
               <td class="mono text-xs truncate" style="max-width:160px">${esc((z.supportedPins || []).join(', ') || 'All')}</td>
               <td class="mono text-xs text-danger truncate" style="max-width:130px">${esc((z.blockedPins || []).join(', ') || 'None')}</td>
@@ -1074,7 +1084,7 @@ export async function renderShippingZones(root, { app }) {
         </table>
       </div>
       <div class="mobile-card-list">
-        ${zones.length ? zones.map(z => `
+        ${pagedZones.length ? pagedZones.map(z => `
           <div class="mobile-entity-card">
             <div class="mec-head">
               <div class="mec-title-wrap">
@@ -1094,8 +1104,10 @@ export async function renderShippingZones(root, { app }) {
             </div>
           </div>`).join('') : `<div class="empty-state"><strong>No shipping zones defined</strong></div>`}
       </div>
+      ${renderPaginationBar('sz', szPg, 'zone(s)')}
     </div>
   `;
+  bindPagination(root, 'sz', () => szPage, (p) => { szPage = p; }, () => renderShippingZones(root, { app }));
 
   root.querySelector('#pin-check-btn').onclick = () => {
     const pin = root.querySelector('#pin-test').value.trim();
@@ -1181,9 +1193,13 @@ export async function renderShippingZones(root, { app }) {
 // 6. REVIEWS MODERATION (Kebab menu)
 // ============================================================================
 let revTab = 'pending';
+let revPage = 1;
 export async function renderReviews(root, { app }) {
   const { state } = app;
   const rows = state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === revTab);
+  const revPg = paginate(rows, revPage);
+  revPage = revPg.page;
+  const pagedRows = revPg.rows;
   root.innerHTML = `
     <div class="view-header"><div class="view-header-meta"><h2>Reviews Moderation</h2><p>Only <strong>approved</strong> reviews are displayed publicly on the storefront.</p></div></div>
     <div class="tabs">
@@ -1192,7 +1208,7 @@ export async function renderReviews(root, { app }) {
     <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Product</th><th>Customer</th><th>Rating</th><th>Review</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
-        ${rows.length ? rows.map(r => `<tr>
+        ${pagedRows.length ? pagedRows.map(r => `
           <td class="fw-600">${esc(r.productTitle || r.productId || '—')}</td>
           <td>${esc(r.customerName || 'Customer')}</td>
           <td class="text-accent fw-700">${'★'.repeat(Math.min(5, Math.max(1, Number(r.rating || 5))))}</td>
@@ -1202,7 +1218,7 @@ export async function renderReviews(root, { app }) {
       </tbody>
     </table></div>
     <div class="mobile-card-list">
-      ${rows.length ? rows.map(r => `
+      ${pagedRows.length ? pagedRows.map(r => `
         <div class="mobile-entity-card">
           <div class="mec-head">
             <div class="mec-title-wrap">
@@ -1216,8 +1232,9 @@ export async function renderReviews(root, { app }) {
           </div>
           <div class="text-sm">${esc(r.comment || r.text || '')}</div>
         </div>`).join('') : `<div class="empty-state"><strong>No ${revTab} reviews</strong></div>`}
-    </div></div>`;
-  root.querySelectorAll('[data-rt]').forEach(b => b.onclick = () => { revTab = b.dataset.rt; renderReviews(root, { app }); });
+    ${renderPaginationBar('rev', revPg, 'review(s)')}</div>`;
+  bindPagination(root, 'rev', () => revPage, (p) => { revPage = p; }, () => renderReviews(root, { app }));
+  root.querySelectorAll('[data-rt]').forEach(b => b.onclick = () => { revTab = b.dataset.rt; revPage = 1; renderReviews(root, { app }); });
   app.bindKebabMenus(root, (key) => {
     const id = key.replace('rv:', '');
     return [
@@ -1232,9 +1249,13 @@ export async function renderReviews(root, { app }) {
 // ============================================================================
 // 7. CUSTOMER NOTIFICATIONS (Draft + Loader)
 // ============================================================================
+let nfPage = 1;
 export async function renderNotifications(root, { app }) {
   const { state } = app;
   const list = state.cache.notifications;
+  const nfPg = paginate(list, nfPage);
+  nfPage = nfPg.page;
+  const pagedNf = nfPg.rows;
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta"><h2>Notifications &amp; Subscriptions</h2><p>In-app queue and alert records for orders, shipments, back-in-stock, price-drops &amp; returns.</p></div>
@@ -1244,7 +1265,7 @@ export async function renderNotifications(root, { app }) {
     <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Type</th><th>Recipient</th><th>Message</th><th>Delivery Status</th><th>Date</th></tr></thead>
       <tbody>
-        ${list.length ? list.map(n => `<tr>
+        ${pagedNf.length ? pagedNf.map(n => `
           <td><span class="badge">${esc(n.type || 'order')}</span></td>
           <td class="text-sm">${esc(n.recipient || n.userId || 'All')}</td>
           <td class="text-sm">${esc(n.message || n.title || '')}</td>
@@ -1254,7 +1275,7 @@ export async function renderNotifications(root, { app }) {
       </tbody>
     </table></div>
     <div class="mobile-card-list">
-      ${list.length ? list.map(n => `
+      ${pagedNf.length ? pagedNf.map(n => `
         <div class="mobile-entity-card">
           <div class="mec-head">
             <div class="mec-badges">
@@ -1266,7 +1287,8 @@ export async function renderNotifications(root, { app }) {
           <div class="text-xs fw-600 truncate">${esc(n.recipient || n.userId || 'All')}</div>
           <div class="text-sm">${esc(n.message || n.title || '')}</div>
         </div>`).join('') : `<div class="empty-state"><strong>No notification records yet</strong></div>`}
-    </div></div>`;
+    ${renderPaginationBar('nf', nfPg, 'notification(s)')}</div>`;
+  bindPagination(root, 'nf', () => nfPage, (p) => { nfPage = p; }, () => renderNotifications(root, { app }));
   root.querySelector('#nf-add').onclick = () => {
     let draftCtl = null;
     app.openModal({
@@ -1306,9 +1328,13 @@ export async function renderNotifications(root, { app }) {
 // 8. CUSTOMER SUPPORT & ENQUIRIES (Kebab + Draft + Loader)
 // ============================================================================
 const TICKET_STATUSES = ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Closed'];
+let tkPage = 1;
 export async function renderSupport(root, { app }) {
   const { state } = app;
   const list = state.cache.supportTickets;
+  const tkPg = paginate(list, tkPage);
+  tkPage = tkPg.page;
+  const pagedTk = tkPg.rows;
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta"><h2>Support Tickets &amp; Enquiries</h2><p>Manage customer enquiries with dynamic WhatsApp &amp; email quick actions.</p></div>
@@ -1317,7 +1343,7 @@ export async function renderSupport(root, { app }) {
     <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Ticket</th><th>Customer</th><th>Category / Order</th><th>Message</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
-        ${list.length ? list.map(t => `<tr>
+        ${pagedTk.length ? pagedTk.map(t => `
           <td class="mono text-xs">${esc(t.id.slice(0, 8))}</td>
           <td><strong>${esc(t.customerName || 'Customer')}</strong><div class="text-xs text-muted">${esc(t.customerPhone || t.customerEmail || '')}</div></td>
           <td class="text-sm">${esc(t.category || 'General')}${t.orderRef ? `<div class="mono text-xs">#${esc(t.orderRef)}</div>` : ''}</td>
@@ -1328,7 +1354,7 @@ export async function renderSupport(root, { app }) {
       </tbody>
     </table></div>
     <div class="mobile-card-list">
-      ${list.length ? list.map(t => `
+      ${pagedTk.length ? pagedTk.map(t => `
         <div class="mobile-entity-card">
           <div class="mec-head">
             <div class="mec-title-wrap">
@@ -1344,7 +1370,8 @@ export async function renderSupport(root, { app }) {
             ${t.orderRef ? `<span class="mono text-xs text-muted">#${esc(t.orderRef)}</span>` : ''}
           </div>
         </div>`).join('') : `<div class="empty-state"><strong>No support tickets open</strong></div>`}
-    </div></div>`;
+    ${renderPaginationBar('tk', tkPg, 'ticket(s)')}</div>`;
+  bindPagination(root, 'tk', () => tkPage, (p) => { tkPage = p; }, () => renderSupport(root, { app }));
   root.querySelector('#tk-add').onclick = () => {
     let draftCtl = null;
     app.openModal({
@@ -1536,6 +1563,7 @@ export async function renderPolicies(root, { app }) {
 // ============================================================================
 let repTab = 'sales';
 let repSearch = '';
+let repPage = 1;
 let repKeepFocus = false;
 export async function renderReports(root, { app }) {
   const { state, fmtMoney, getCostPrice } = app;
@@ -1552,7 +1580,7 @@ export async function renderReports(root, { app }) {
     </div>
     <div class="tabs">${tabs.map(([k, l]) => `<button class="tab-btn ${repTab === k ? 'active' : ''}" data-rtab="${k}">${l}</button>`).join('')}</div>
     <div id="rep-body"></div>`;
-  root.querySelectorAll('[data-rtab]').forEach(b => b.onclick = () => { repTab = b.dataset.rtab; repSearch = ''; repKeepFocus = false; renderReports(root, { app }); });
+  root.querySelectorAll('[data-rtab]').forEach(b => b.onclick = () => { repTab = b.dataset.rtab; repSearch = ''; repPage = 1; repKeepFocus = false; renderReports(root, { app }); });
 
   const body = root.querySelector('#rep-body');
   let exportData = { name: 'report', headers: [], rows: [] };
@@ -1561,7 +1589,7 @@ export async function renderReports(root, { app }) {
     if (!inp) return;
     inp.placeholder = placeholder;
     inp.value = repSearch;
-    inp.oninput = debounce((e) => { repSearch = e.target.value; repKeepFocus = true; renderReports(root, { app }); }, 200);
+    inp.oninput = debounce((e) => { repSearch = e.target.value; repPage = 1; repKeepFocus = true; renderReports(root, { app }); }, 200);
     if (repKeepFocus) {
       repKeepFocus = false;
       inp.focus();
@@ -1577,6 +1605,9 @@ export async function renderReports(root, { app }) {
     const net = Math.max(0, rev - ref);
     const aov = valid.length ? rev / valid.length : 0;
     const filteredOrders = orders.filter(o => !q || [o.orderNumber, o.id, o.customerName, o.customerPhone, o.status, o.paymentMethod].join(' ').toLowerCase().includes(q));
+    const repPg = paginate(filteredOrders, repPage);
+    repPage = repPg.page;
+    const pagedOrd = repPg.rows;
     body.innerHTML = `
       <div class="kpi-grid mb-3">
         <div class="kpi-card"><span class="kpi-label">Gross Order Revenue</span><span class="kpi-value">${esc(fmtMoney(rev))}</span></div>
@@ -1592,7 +1623,7 @@ export async function renderReports(root, { app }) {
         <div class="table-wrap"><table class="data-table compact">
           <thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Status</th><th>Payment</th><th class="num">Discount</th><th class="num">Shipping</th><th class="num">Total</th><th class="num">Refunded</th></tr></thead>
           <tbody>
-            ${filteredOrders.length ? filteredOrders.map(o => `<tr>
+            ${pagedOrd.length ? pagedOrd.map(o => `<tr>
               <td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
               <td class="text-xs">${esc(fmtDate(o.createdAt || o.createdAtMs))}</td>
               <td>${esc(o.customerName || '—')}</td>
@@ -1605,7 +1636,9 @@ export async function renderReports(root, { app }) {
             </tr>`).join('') : `<tr><td colspan="9" class="text-center text-muted" style="padding:18px">No matching orders.</td></tr>`}
           </tbody>
         </table></div>
+        ${renderPaginationBar('rep', repPg, 'order(s)')}
       </div>`;
+    bindPagination(body, 'rep', () => repPage, (p) => { repPage = p; }, () => renderReports(root, { app }));
     bindSearch('Search order ID, customer, status, payment…');
     exportData = { name: 'xcmen-sales-report', headers: ['orderId', 'date', 'customer', 'status', 'subtotal', 'discount', 'shippingFee', 'total', 'refundedAmount'], rows: filteredOrders.map(o => ({ orderId: o.orderNumber || o.id, date: fmtDate(o.createdAt || o.createdAtMs), customer: o.customerName || '', status: o.status, subtotal: o.subtotal || 0, discount: o.discount || 0, shippingFee: o.shippingFee || 0, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
   } else if (repTab === 'products') {
@@ -1620,11 +1653,16 @@ export async function renderReports(root, { app }) {
     }));
     const list = Object.values(perf)
       .filter(x => !q || [x.title, x.style, x.colour].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => b.revenue - a.revenue);
+      .sort((a, b) => compareAlphaNum(a.style, b.style) || compareAlphaNum(a.title, b.title));
+    const repPg = paginate(list, repPage);
+    repPage = repPg.page;
+    const pagedProd = repPg.rows;
     body.innerHTML = `<div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th class="num">Units Sold</th><th class="num">Revenue</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td><span class="style-code-badge">${esc(x.style || '—')}</span></td><td><div class="clamp-2 fw-600" title="${esc(x.title)}">${esc(x.title)}</div></td><td>${esc(x.colour || '—')}</td><td class="num">${x.units}</td><td class="num fw-600">${esc(fmtMoney(x.revenue))}</td></tr>`).join('') : `<tr><td colspan="5" class="text-center text-muted" style="padding:18px">No matching products.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th class="num">Units Sold</th><th class="num">Revenue</th></tr></thead><tbody>${pagedProd.length ? pagedProd.map(x => `<tr><td><span class="style-code-badge">${esc(x.style || '—')}</span></td><td><div class="clamp-2 fw-600" title="${esc(x.title)}">${esc(x.title)}</div></td><td>${esc(x.colour || '—')}</td><td class="num">${x.units}</td><td class="num fw-600">${esc(fmtMoney(x.revenue))}</td></tr>`).join('') : `<tr><td colspan="5" class="text-center text-muted" style="padding:18px">No matching products.</td></tr>`}</tbody></table></div>
+      ${renderPaginationBar('rep', repPg, 'product(s)')}
     </div>`;
+    bindPagination(body, 'rep', () => repPage, (p) => { repPage = p; }, () => renderReports(root, { app }));
     bindSearch('Search style code, product name, or colour…');
     exportData = { name: 'xcmen-product-performance', headers: ['style', 'title', 'colour', 'units', 'revenue'], rows: list };
   } else if (repTab === 'inventory') {
@@ -1632,11 +1670,17 @@ export async function renderReports(root, { app }) {
       const units = Number(p.totalStock ?? Object.values(p.sizeStock || {}).reduce((s, n) => s + Number(n || 0), 0));
       const cost = getCostPrice(p.id);
       return { styleCode: (p.styleCode || '').toUpperCase(), title: p.title, colour: p.colour, units, cost, valuation: units * cost };
-    }).filter(x => !q || [x.title, x.styleCode, x.colour].join(' ').toLowerCase().includes(q));
+    }).filter(x => !q || [x.title, x.styleCode, x.colour].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => compareAlphaNum(a.styleCode, b.styleCode) || compareAlphaNum(a.title, b.title));
+    const repPg = paginate(list, repPage);
+    repPage = repPg.page;
+    const pagedInv = repPg.rows;
     body.innerHTML = `<div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th class="num">Units</th><th class="num">Unit Cost</th><th class="num">Valuation</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td><span class="style-code-badge">${esc(x.styleCode || '—')}</span></td><td><div class="clamp-2 fw-600" title="${esc(x.title)}">${esc(x.title)}</div></td><td>${esc(x.colour || '—')}</td><td class="num">${x.units}</td><td class="num">${esc(fmtMoney(x.cost))}</td><td class="num fw-600">${esc(fmtMoney(x.valuation))}</td></tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:18px">No matching inventory items.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th class="num">Units</th><th class="num">Unit Cost</th><th class="num">Valuation</th></tr></thead><tbody>${pagedInv.length ? pagedInv.map(x => `<tr><td><span class="style-code-badge">${esc(x.styleCode || '—')}</span></td><td><div class="clamp-2 fw-600" title="${esc(x.title)}">${esc(x.title)}</div></td><td>${esc(x.colour || '—')}</td><td class="num">${x.units}</td><td class="num">${esc(fmtMoney(x.cost))}</td><td class="num fw-600">${esc(fmtMoney(x.valuation))}</td></tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:18px">No matching inventory items.</td></tr>`}</tbody></table></div>
+      ${renderPaginationBar('rep', repPg, 'item(s)')}
     </div>`;
+    bindPagination(body, 'rep', () => repPage, (p) => { repPage = p; }, () => renderReports(root, { app }));
     bindSearch('Search style code, product, or colour…');
     exportData = { name: 'xcmen-inventory-report', headers: ['styleCode', 'title', 'colour', 'units', 'cost', 'valuation'], rows: list };
   } else if (repTab === 'customers') {
@@ -1652,7 +1696,11 @@ export async function renderReports(root, { app }) {
     const custRows = state.cache.users.map(u => {
       const st = stats[u.id] || stats[u.email] || stats[u.phone] || { count: 0, spent: 0 };
       return { id: u.id, name: u.name || u.displayName || 'Customer', email: u.email || '', phone: u.phone || '', orders: st.count, spent: st.spent, segment: st.count > 1 ? 'Returning' : (st.count === 1 ? 'New' : 'Lead') };
-    }).filter(u => !q || [u.name, u.email, u.phone, u.segment].join(' ').toLowerCase().includes(q));
+    }).filter(u => !q || [u.name, u.email, u.phone, u.segment].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => compareAlphaNum(a.name, b.name));
+    const repPg = paginate(custRows, repPage);
+    repPage = repPg.page;
+    const pagedCust = repPg.rows;
     body.innerHTML = `
       <div class="kpi-grid mb-3"><div class="kpi-card"><span class="kpi-label">Registered Customers</span><span class="kpi-value">${state.cache.users.length}</span></div><div class="kpi-card"><span class="kpi-label">Ordering Customers</span><span class="kpi-value">${Object.keys(stats).length}</span></div><div class="kpi-card"><span class="kpi-label">Returning (2+ Orders)</span><span class="kpi-value">${returning}</span></div></div>
       <div class="panel">
@@ -1660,10 +1708,12 @@ export async function renderReports(root, { app }) {
         <div class="table-wrap"><table class="data-table compact">
           <thead><tr><th>Customer</th><th>Phone</th><th>Type</th><th class="num">Orders</th><th class="num">Total Spend</th></tr></thead>
           <tbody>
-            ${custRows.length ? custRows.map(u => `<tr><td><strong>${esc(u.name)}</strong><div class="text-xs text-muted">${esc(u.email)}</div></td><td>${esc(u.phone || '—')}</td><td><span class="badge ${u.segment === 'Returning' ? 'badge-success' : ''}">${u.segment}</span></td><td class="num">${u.orders}</td><td class="num fw-600">${esc(fmtMoney(u.spent))}</td></tr>`).join('') : `<tr><td colspan="5" class="text-center text-muted" style="padding:18px">No matching customers.</td></tr>`}
+            ${pagedCust.length ? pagedCust.map(u => `<tr><td><strong>${esc(u.name)}</strong><div class="text-xs text-muted">${esc(u.email)}</div></td><td>${esc(u.phone || '—')}</td><td><span class="badge ${u.segment === 'Returning' ? 'badge-success' : ''}">${u.segment}</span></td><td class="num">${u.orders}</td><td class="num fw-600">${esc(fmtMoney(u.spent))}</td></tr>`).join('') : `<tr><td colspan="5" class="text-center text-muted" style="padding:18px">No matching customers.</td></tr>`}
           </tbody>
         </table></div>
+        ${renderPaginationBar('rep', repPg, 'customer(s)')}
       </div>`;
+    bindPagination(body, 'rep', () => repPage, (p) => { repPage = p; }, () => renderReports(root, { app }));
     bindSearch('Search customer name, email, phone, or type…');
     exportData = { name: 'xcmen-customer-report', headers: ['id', 'name', 'email', 'phone', 'orders', 'spent', 'segment'], rows: custRows };
   } else if (repTab === 'payments') {
@@ -1672,6 +1722,9 @@ export async function renderReports(root, { app }) {
     const upi = sum(valid.filter(o => o.paymentMethod === 'UPI'), o => o.total);
     const ver = sum(valid.filter(o => o.paymentMethod === 'UPI' && o.paymentVerified), o => o.total);
     const payRows = orders.filter(o => !q || [o.orderNumber, o.id, o.customerName, o.paymentMethod, o.paymentStatus, o.utr].join(' ').toLowerCase().includes(q));
+    const repPg = paginate(payRows, repPage);
+    repPage = repPg.page;
+    const pagedPay = repPg.rows;
     body.innerHTML = `
       <div class="kpi-grid mb-3"><div class="kpi-card"><span class="kpi-label">COD Total</span><span class="kpi-value">${esc(fmtMoney(cod))}</span></div><div class="kpi-card"><span class="kpi-label">COD Collected (Paid)</span><span class="kpi-value">${esc(fmtMoney(codCollected))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Total</span><span class="kpi-value">${esc(fmtMoney(upi))}</span></div><div class="kpi-card"><span class="kpi-label">UPI Verified</span><span class="kpi-value">${esc(fmtMoney(ver))}</span></div><div class="kpi-card"><span class="kpi-label">Refunds</span><span class="kpi-value">${esc(fmtMoney(sum(orders, o => o.refundedAmount)))}</span></div></div>
       <div class="panel">
@@ -1679,10 +1732,12 @@ export async function renderReports(root, { app }) {
         <div class="table-wrap"><table class="data-table compact">
           <thead><tr><th>Order</th><th>Customer</th><th>Method</th><th>Status</th><th>UTR / Ref</th><th class="num">Total</th><th class="num">Refunded</th></tr></thead>
           <tbody>
-            ${payRows.length ? payRows.map(o => `<tr><td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td><td>${esc(o.customerName || '—')}</td><td>${esc(o.paymentMethod || 'COD')}</td><td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${esc(o.paymentStatus || 'Pending')}</span></td><td class="mono text-xs">${esc(o.utr || '—')}</td><td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td><td class="num text-danger">${esc(fmtMoney(o.refundedAmount || 0))}</td></tr>`).join('') : `<tr><td colspan="7" class="text-center text-muted" style="padding:18px">No matching payments.</td></tr>`}
+            ${pagedPay.length ? pagedPay.map(o => `<tr><td class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</td><td>${esc(o.customerName || '—')}</td><td>${esc(o.paymentMethod || 'COD')}</td><td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${esc(o.paymentStatus || 'Pending')}</span></td><td class="mono text-xs">${esc(o.utr || '—')}</td><td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td><td class="num text-danger">${esc(fmtMoney(o.refundedAmount || 0))}</td></tr>`).join('') : `<tr><td colspan="7" class="text-center text-muted" style="padding:18px">No matching payments.</td></tr>`}
           </tbody>
         </table></div>
+        ${renderPaginationBar('rep', repPg, 'payment(s)')}
       </div>`;
+    bindPagination(body, 'rep', () => repPage, (p) => { repPage = p; }, () => renderReports(root, { app }));
     bindSearch('Search order ID, customer, COD/UPI, status, or UTR…');
     exportData = { name: 'xcmen-payment-report', headers: ['orderId', 'paymentMethod', 'paymentStatus', 'paymentVerified', 'total', 'refundedAmount'], rows: payRows.map(o => ({ orderId: o.orderNumber || o.id, paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus, paymentVerified: !!o.paymentVerified, total: o.total || 0, refundedAmount: o.refundedAmount || 0 })) };
   } else {
@@ -1692,11 +1747,16 @@ export async function renderReports(root, { app }) {
       if (!cpMap[k]) cpMap[k] = { code: k, uses: 0, discountTotal: 0 };
       cpMap[k].uses++; cpMap[k].discountTotal += Number(o.discount || 0);
     });
-    const list = Object.values(cpMap).filter(x => !q || x.code.toLowerCase().includes(q));
+    const list = Object.values(cpMap).filter(x => !q || x.code.toLowerCase().includes(q)).sort((a, b) => compareAlphaNum(a.code, b.code));
+    const repPg = paginate(list, repPage);
+    repPage = repPg.page;
+    const pagedCp = repPg.rows;
     body.innerHTML = `<div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="rep-search" type="search" /></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Coupon Code</th><th class="num">Uses</th><th class="num">Total Discount</th></tr></thead><tbody>${list.length ? list.map(x => `<tr><td class="mono fw-700">${esc(x.code)}</td><td class="num">${x.uses}</td><td class="num">${esc(fmtMoney(x.discountTotal))}</td></tr>`).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px">No matching coupon redemptions.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Coupon Code</th><th class="num">Uses</th><th class="num">Total Discount</th></tr></thead><tbody>${pagedCp.length ? pagedCp.map(x => `<tr><td class="mono fw-700">${esc(x.code)}</td><td class="num">${x.uses}</td><td class="num">${esc(fmtMoney(x.discountTotal))}</td></tr>`).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px">No matching coupon redemptions.</td></tr>`}</tbody></table></div>
+      ${renderPaginationBar('rep', repPg, 'coupon(s)')}
     </div>`;
+    bindPagination(body, 'rep', () => repPage, (p) => { repPage = p; }, () => renderReports(root, { app }));
     bindSearch('Search coupon code…');
     exportData = { name: 'xcmen-coupon-report', headers: ['code', 'uses', 'discountTotal'], rows: list };
   }
@@ -1706,9 +1766,13 @@ export async function renderReports(root, { app }) {
 // ============================================================================
 // 11. ADMIN USERS & ROLES (Owner & Manager ONLY, Kebab + Draft + Loader)
 // ============================================================================
+let admPage = 1;
 export async function renderAdminUsers(root, { app }) {
   const { state } = app;
-  const admins = state.cache.adminUsers;
+  const admins = [...state.cache.adminUsers].sort((a, b) => compareAlphaNum(a.displayName || a.email || '', b.displayName || b.email || ''));
+  const admPg = paginate(admins, admPage);
+  admPage = admPg.page;
+  const pagedAdmins = admPg.rows;
   const allowedRoles = ['owner', 'manager'];
   const roleLabel = (r) => r === 'owner' ? 'Owner' : 'Manager';
 
@@ -1721,7 +1785,7 @@ export async function renderAdminUsers(root, { app }) {
     <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Admin</th><th>UID</th><th>Role</th><th>Permissions</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
-        ${admins.map(a => `<tr>
+        ${pagedAdmins.map(a => `<tr>
           <td><strong>${esc(a.displayName || 'Admin')}</strong><div class="text-xs text-muted">${esc(a.email || '')}</div></td>
           <td class="mono text-xs">${esc(a.id.slice(0, 12))}…</td>
           <td><span class="badge ${a.role === 'owner' ? 'badge-dark' : 'badge-info'}">${roleLabel(a.role)}</span></td>
@@ -1732,7 +1796,7 @@ export async function renderAdminUsers(root, { app }) {
       </tbody>
     </table></div>
     <div class="mobile-card-list">
-      ${admins.map(a => `
+      ${pagedAdmins.map(a => `
         <div class="mobile-entity-card">
           <div class="mec-head">
             <div class="mec-title-wrap">
@@ -1748,7 +1812,8 @@ export async function renderAdminUsers(root, { app }) {
             <span class="badge">${a.role === 'owner' || (a.permissions || []).includes('*') ? 'Full Access' : `${(a.permissions || []).length} perms`}</span>
           </div>
         </div>`).join('')}
-    </div></div>`;
+    ${renderPaginationBar('adm', admPg, 'admin(s)')}</div>`;
+  bindPagination(root, 'adm', () => admPage, (p) => { admPage = p; }, () => renderAdminUsers(root, { app }));
 
   const openAdmModal = (a = null) => {
     const initRole = allowedRoles.includes(a?.role) ? a.role : 'manager';
@@ -1827,10 +1892,14 @@ export async function renderAdminUsers(root, { app }) {
 // 12. ACTIVITY LOGS (Immutable Read-Only Audit Trail, Kebab menu)
 // ============================================================================
 let alSearch = '';
+let alPage = 1;
 export async function renderActivityLogs(root, { app }) {
   const { state } = app;
   const q = alSearch.trim().toLowerCase();
   const logs = state.cache.activityLogs.filter(l => !q || [l.action, l.adminEmail, l.targetType, l.targetId, l.summary].join(' ').toLowerCase().includes(q));
+  const alPg = paginate(logs, alPage);
+  alPage = alPg.page;
+  const pagedLogs = alPg.rows;
   root.innerHTML = `
     <div class="view-header"><div class="view-header-meta"><h2>Admin Activity Logs</h2><p>Append-only audit trail. Logs cannot be edited or deleted from client applications.</p></div></div>
     <div class="panel">
@@ -1838,25 +1907,25 @@ export async function renderActivityLogs(root, { app }) {
       <div class="table-wrap desktop-only-table"><table class="data-table">
         <thead><tr><th>Time</th><th>Admin</th><th>Action</th><th>Target</th><th>Summary</th><th class="text-right" style="width:56px"></th></tr></thead>
         <tbody>
-          ${logs.length ? logs.map((l, i) => `<tr>
+          ${pagedLogs.length ? pagedLogs.map((l, i) => `<tr>
             <td class="text-xs">${esc(fmtDate(l.createdAtMs || l.timestamp, true))}</td>
             <td class="text-sm">${esc(l.adminName || l.adminEmail || l.adminId)}<div class="text-xs text-muted">${esc(l.adminRole || '')}</div></td>
             <td><span class="badge mono" style="font-size:10.5px">${esc(l.action)}</span></td>
             <td class="text-xs mono">${esc(l.targetType)}/${esc(String(l.targetId || '').slice(0, 14))}</td>
             <td class="text-sm">${esc(l.summary || '')}</td>
-            <td class="text-right">${(l.previousValue || l.newValue) ? app.renderKebabTrigger(`al:${i}`) : '—'}</td>
+            <td class="text-right">${(l.previousValue || l.newValue) ? app.renderKebabTrigger(`al:${alPg.start + i}`) : '—'}</td>
           </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No audit logs yet</strong></div></td></tr>`}
         </tbody>
       </table></div>
       <div class="mobile-card-list">
-        ${logs.length ? logs.map((l, i) => `
+        ${pagedLogs.length ? pagedLogs.map((l, i) => `
           <div class="mobile-entity-card">
             <div class="mec-head">
               <div class="mec-title-wrap">
                 <span class="badge mono" style="font-size:10.5px;width:fit-content">${esc(l.action)}</span>
                 <span class="text-xs text-muted">${esc(l.adminName || l.adminEmail || l.adminId)}${l.adminRole ? ` (${esc(l.adminRole)})` : ''}</span>
               </div>
-              ${(l.previousValue || l.newValue) ? `<div class="mec-head-right">${app.renderKebabTrigger(`al:${i}`)}</div>` : ''}
+              ${(l.previousValue || l.newValue) ? `<div class="mec-head-right">${app.renderKebabTrigger(`al:${alPg.start + i}`)}</div>` : ''}
             </div>
             <div class="text-sm">${esc(l.summary || '')}</div>
             <div class="mec-meta-row text-xs text-muted">
@@ -1865,8 +1934,10 @@ export async function renderActivityLogs(root, { app }) {
             </div>
           </div>`).join('') : `<div class="empty-state"><strong>No audit logs yet</strong></div>`}
       </div>
+      ${renderPaginationBar('al', alPg, 'log entry(s)')}
     </div>`;
-  root.querySelector('#al-search').oninput = debounce((e) => { alSearch = e.target.value; renderActivityLogs(root, { app }); }, 200);
+  root.querySelector('#al-search').oninput = debounce((e) => { alSearch = e.target.value; alPage = 1; renderActivityLogs(root, { app }); }, 200);
+  bindPagination(root, 'al', () => alPage, (p) => { alPage = p; }, () => renderActivityLogs(root, { app }));
   app.bindKebabMenus(root, (key) => {
     const l = logs[Number(key.replace('al:', ''))];
     return l ? [{
