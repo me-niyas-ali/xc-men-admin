@@ -13,7 +13,7 @@ import {
   esc, icon, money, fmtNum, fmtDate, renderTemplate, triggerPrintHtml, renderCode128Svg,
   draftStore, setBtnLoading, withBtnLoading, debounce, safeUrl, renderViewSkeleton
 } from './utils.js';
-import { renderDashboard, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
+import { renderDashboard, renderActionCenter, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
 import { renderProducts, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
 import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderNotifications, renderSupport, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
 
@@ -49,30 +49,21 @@ export const state = {
   }
 };
 
-// ---------- Navigation Configuration ----------
+// ---------- Navigation Configuration (5 Collapsible Workflow Groups) ----------
 export const NAV_GROUPS = [
   {
-    label: 'Overview',
+    id: 'home',
+    label: 'Home',
     items: [
-      { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', perm: 'dashboard', subtitle: 'Business KPIs, trends & storefront telemetry' }
+      { id: 'dashboard', label: 'Overview', icon: 'dashboard', perm: 'dashboard', subtitle: 'Simple business snapshot & sales trends' },
+      { id: 'action-center', label: 'Action Center', icon: 'bell', perm: 'dashboard', subtitle: 'Daily queue for orders, UPI, COD & low stock', badgeKey: 'urgentTotal' }
     ]
   },
   {
-    label: 'Catalog',
+    id: 'sell',
+    label: 'Sell',
     items: [
-      { id: 'products', label: 'Products & SKUs', icon: 'box', perm: 'catalog', subtitle: 'Products, pricing, size-level SKUs, barcodes & media' },
-      { id: 'categories', label: 'Categories', icon: 'layers', perm: 'catalog', subtitle: 'Storefront navigation & category rules' },
-      { id: 'brands', label: 'Brands', icon: 'tag', perm: 'catalog', subtitle: 'Manage menswear brands & logos' },
-      { id: 'inventory', label: 'Inventory & Logs', icon: 'warehouse', perm: 'inventory', subtitle: 'Size-wise stock, alerts & movement audit' },
-      { id: 'suppliers', label: 'Suppliers', icon: 'building', perm: 'inventory', subtitle: 'Vendor directory & purchase history' },
-      { id: 'purchase-orders', label: 'Purchase Orders', icon: 'clipboard', perm: 'inventory', subtitle: 'Incoming stock & goods receiving' },
-      { id: 'bulk-io', label: 'Bulk Import / Export', icon: 'upload', perm: 'catalog', subtitle: 'Validated CSV import & dataset exports' }
-    ]
-  },
-  {
-    label: 'Operations',
-    items: [
-      { id: 'orders', label: 'Orders', icon: 'bag', perm: 'orders', subtitle: 'Fulfillment, cancellations & order edits' },
+      { id: 'orders', label: 'Orders', icon: 'bag', perm: 'orders', subtitle: 'Fulfillment, cancellations & order edits', badgeKey: 'pendingConfirm' },
       { id: 'payments', label: 'Payments & UPI', icon: 'card', perm: 'payments', subtitle: 'Manual UPI verification & refund tracking', badgeKey: 'pendingUpi' },
       { id: 'shipments', label: 'Shipments', icon: 'truck', perm: 'shipping', subtitle: 'Couriers, tracking URLs & delivery attempts' },
       { id: 'returns', label: 'Returns & Exchanges', icon: 'repeat', perm: 'returns', subtitle: 'Approvals, inspection & safe restocking', badgeKey: 'pendingReturns' },
@@ -80,7 +71,21 @@ export const NAV_GROUPS = [
     ]
   },
   {
-    label: 'Growth',
+    id: 'stock',
+    label: 'Stock',
+    items: [
+      { id: 'products', label: 'Products & SKUs', icon: 'box', perm: 'catalog', subtitle: 'Products, pricing, size-level SKUs, barcodes & media' },
+      { id: 'inventory', label: 'Inventory & Logs', icon: 'warehouse', perm: 'inventory', subtitle: 'Size-wise stock, alerts & movement audit', badgeKey: 'lowStockCount' },
+      { id: 'categories', label: 'Categories', icon: 'layers', perm: 'catalog', subtitle: 'Storefront navigation & category rules' },
+      { id: 'brands', label: 'Brands', icon: 'tag', perm: 'catalog', subtitle: 'Manage menswear brands & logos' },
+      { id: 'suppliers', label: 'Suppliers', icon: 'building', perm: 'inventory', subtitle: 'Vendor directory & purchase history' },
+      { id: 'purchase-orders', label: 'Purchase Orders', icon: 'clipboard', perm: 'inventory', subtitle: 'Incoming stock & goods receiving' },
+      { id: 'bulk-io', label: 'Bulk Import / Export', icon: 'upload', perm: 'catalog', subtitle: 'Validated CSV import & dataset exports' }
+    ]
+  },
+  {
+    id: 'grow',
+    label: 'Grow',
     items: [
       { id: 'coupons', label: 'Coupons', icon: 'percent', perm: 'marketing', subtitle: 'Uppercase codes with exact-doc lookup' },
       { id: 'marketing', label: 'Marketing & Promos', icon: 'sparkles', perm: 'marketing', subtitle: 'Flash sales, bundles, collections & loyalty' },
@@ -89,18 +94,14 @@ export const NAV_GROUPS = [
     ]
   },
   {
-    label: 'Storefront & Support',
+    id: 'store',
+    label: 'Store',
     items: [
       { id: 'homepage', label: 'Homepage Editor', icon: 'layout', perm: 'homepage', subtitle: 'Announcements, hero, banners & sections' },
       { id: 'policies', label: 'Policies & Content', icon: 'file', perm: 'policies', subtitle: 'Shipping, return, refund, privacy & terms' },
       { id: 'shipping-zones', label: 'Shipping Zones', icon: 'mapPin', perm: 'shipping', subtitle: 'PIN code rules, fees & delivery checks' },
       { id: 'notifications', label: 'Notifications', icon: 'bell', perm: 'notifications', subtitle: 'Alert queues, subscriptions & preferences' },
-      { id: 'support', label: 'Support Tickets', icon: 'message', perm: 'support', subtitle: 'Customer enquiries & quick replies', badgeKey: 'openTickets' }
-    ]
-  },
-  {
-    label: 'System',
-    items: [
+      { id: 'support', label: 'Support Tickets', icon: 'message', perm: 'support', subtitle: 'Customer enquiries & quick replies', badgeKey: 'openTickets' },
       { id: 'settings', label: 'Store Settings', icon: 'settings', perm: 'settings', subtitle: 'Branding, currency, payments, tax & ops' },
       { id: 'admin-users', label: 'Admin Users & Roles', icon: 'shield', perm: 'manage_admins', subtitle: 'Owner-only RBAC & permission management' },
       { id: 'activity-logs', label: 'Activity Logs', icon: 'history', perm: 'audit_logs', subtitle: 'Immutable admin audit trail' },
@@ -113,6 +114,7 @@ const FLAT_NAV = NAV_GROUPS.flatMap(g => g.items);
 
 const ROUTE_RENDERERS = {
   dashboard: renderDashboard,
+  'action-center': renderActionCenter,
   products: renderProducts,
   categories: renderCategories,
   brands: renderBrands,
@@ -361,14 +363,30 @@ export function getCostPrice(productId) {
 
 // Compute live attention badge counts
 function computeNavBadges() {
+  const pendingUpi = state.cache.orders.filter(o =>
+    String(o.paymentMethod || '').toUpperCase() === 'UPI' &&
+    !o.paymentVerified &&
+    !['rejected'].includes(String(o.paymentStatus || '').toLowerCase()) &&
+    String(o.status || '').toLowerCase() !== 'cancelled'
+  ).length;
+  const pendingConfirm = state.cache.orders.filter(o =>
+    String(o.status || 'Pending') === 'Pending' &&
+    !(String(o.paymentMethod || '').toUpperCase() === 'UPI' && !o.paymentVerified && String(o.paymentStatus || '').toLowerCase() !== 'rejected')
+  ).length;
+  const pendingReturns = state.cache.returns.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status)).length;
+  const lowStockCount = state.cache.products.filter(p => {
+    const sm = p.sizeStock || {};
+    const rm = p.reorderLevels || {};
+    const entries = Object.entries(sm);
+    const total = entries.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
+    return total <= 0 || entries.some(([sz, q]) => Number(q || 0) <= Number(rm[sz] ?? p.defaultReorderLevel ?? 5));
+  }).length;
   return {
-    pendingUpi: state.cache.orders.filter(o =>
-      String(o.paymentMethod || '').toUpperCase() === 'UPI' &&
-      !o.paymentVerified &&
-      String(o.paymentStatus || '').toLowerCase() !== 'rejected' &&
-      String(o.status || '').toLowerCase() !== 'cancelled'
-    ).length,
-    pendingReturns: state.cache.returns.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status)).length,
+    pendingUpi,
+    pendingConfirm,
+    pendingReturns,
+    lowStockCount,
+    urgentTotal: pendingConfirm + pendingUpi + pendingReturns,
     pendingReviews: state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === 'pending').length,
     openTickets: state.cache.supportTickets.filter(t => ['Open', 'In Progress'].includes(t.status)).length
   };
@@ -425,40 +443,70 @@ function attachLiveListeners() {
 }
 
 // ---------- Sidebar & Router ----------
+const collapsedNavGroups = new Set();
+
+function updateBreadcrumb(item) {
+  const grp = NAV_GROUPS.find(g => g.items.some(it => it.id === item.id));
+  const grpEl = document.getElementById('topbar-crumb-group');
+  if (grpEl) grpEl.textContent = grp ? grp.label : 'Home';
+  const titleEl = document.getElementById('page-title');
+  if (titleEl) titleEl.textContent = item.label;
+  const subEl = document.getElementById('page-subtitle');
+  if (subEl) subEl.textContent = item.subtitle;
+}
+
 export function renderSidebar() {
   const nav = document.getElementById('sidebar-nav');
-  if (!nav) return;
   const badges = computeNavBadges();
+  const bellDot = document.getElementById('topbar-bell-dot');
+  if (bellDot) bellDot.classList.toggle('hidden', badges.urgentTotal <= 0);
+  if (!nav) return;
+
   nav.innerHTML = NAV_GROUPS.map(group => {
     const visible = group.items.filter(item => hasPermission(state.admin, item.perm));
     if (!visible.length) return '';
+    const isCollapsed = collapsedNavGroups.has(group.id);
     return `
-      <div class="nav-group">
-        <div class="nav-group-label">${esc(group.label)}</div>
-        ${visible.map(item => {
-          const count = item.badgeKey ? badges[item.badgeKey] : 0;
-          const active = state.route === item.id;
-          const badgeHtml = item.badgeText
-            ? `<span class="nav-badge">${esc(item.badgeText)}</span>`
-            : (count > 0 ? `<span class="nav-badge ${item.badgeKey === 'pendingUpi' ? 'danger' : ''}">${count}</span>` : '');
-          if (item.href) {
+      <div class="nav-group ${isCollapsed ? 'collapsed' : ''}">
+        <button type="button" class="nav-group-btn" data-group-toggle="${esc(group.id)}" aria-expanded="${!isCollapsed}">
+          <span>${esc(group.label)}</span>
+          ${icon('chevronDown', 13)}
+        </button>
+        <div class="nav-group-items">
+          ${visible.map(item => {
+            const count = item.badgeKey ? badges[item.badgeKey] : 0;
+            const active = state.route === item.id;
+            const dangerBadge = item.badgeKey === 'pendingUpi' || item.badgeKey === 'lowStockCount';
+            const badgeHtml = item.badgeText
+              ? `<span class="nav-badge">${esc(item.badgeText)}</span>`
+              : (count > 0 ? `<span class="nav-badge ${dangerBadge ? 'danger' : ''}">${count}</span>` : '');
+            if (item.href) {
+              return `
+              <a class="nav-item" href="${esc(item.href)}">
+                ${icon(item.icon, 16)}
+                <span class="nav-text">${esc(item.label)}</span>
+                ${badgeHtml}
+              </a>`;
+            }
             return `
-            <a class="nav-item" href="${esc(item.href)}">
-              ${icon(item.icon, 16)}
-              <span class="nav-text">${esc(item.label)}</span>
-              ${badgeHtml}
-            </a>`;
-          }
-          return `
-            <button type="button" class="nav-item ${active ? 'active' : ''}" data-nav="${esc(item.id)}">
-              ${icon(item.icon, 16)}
-              <span class="nav-text">${esc(item.label)}</span>
-              ${badgeHtml}
-            </button>`;
-        }).join('')}
+              <button type="button" class="nav-item ${active ? 'active' : ''}" data-nav="${esc(item.id)}">
+                ${icon(item.icon, 16)}
+                <span class="nav-text">${esc(item.label)}</span>
+                ${badgeHtml}
+              </button>`;
+          }).join('')}
+        </div>
       </div>`;
   }).join('');
 
+  nav.querySelectorAll('[data-group-toggle]').forEach(btn => {
+    btn.onclick = () => {
+      const gid = btn.dataset.groupToggle;
+      if (collapsedNavGroups.has(gid)) collapsedNavGroups.delete(gid);
+      else collapsedNavGroups.add(gid);
+      renderSidebar();
+    };
+  });
   nav.querySelectorAll('[data-nav]').forEach(btn => {
     btn.onclick = () => {
       navigate(btn.dataset.nav);
@@ -474,6 +522,7 @@ function closeMobileSidebar() {
 
 export async function navigate(routeId, params = {}) {
   closeKebabMenu();
+  closeQuickPeek();
   const resolvedId = routeId === 'skus' ? 'products' : routeId;
   const item = FLAT_NAV.find(n => n.id === resolvedId) || FLAT_NAV[0];
   if (!hasPermission(state.admin, item.perm)) {
@@ -486,8 +535,7 @@ export async function navigate(routeId, params = {}) {
   }
   state.route = item.id;
   if (location.hash !== `#${item.id}`) history.replaceState(null, '', `#${item.id}`);
-  document.getElementById('page-title').textContent = item.label;
-  document.getElementById('page-subtitle').textContent = item.subtitle;
+  updateBreadcrumb(item);
   applyDynamicBranding();
   renderSidebar();
 
@@ -1052,11 +1100,36 @@ export const appCtx = {
   bindKebabMenus,
   openKebabMenu,
   closeKebabMenu,
+  openQuickPeek,
+  closeQuickPeek,
   attachFormDraft,
   mountProductPicker,
   log: (action, targetType, targetId, summary, prev = null, next = null) =>
     logActivity(state.admin, action, targetType, targetId, summary, prev, next)
 };
+
+// ---------- Floating Quick-Peek Card ----------
+export function closeQuickPeek() {
+  const el = document.getElementById('quick-peek');
+  if (!el) return;
+  el.classList.add('hidden');
+  el.innerHTML = '';
+}
+export function openQuickPeek(anchorEl, html, onMount = null) {
+  const el = document.getElementById('quick-peek');
+  if (!el || !anchorEl) return;
+  closeKebabMenu();
+  el.innerHTML = html;
+  el.classList.remove('hidden');
+  const r = anchorEl.getBoundingClientRect();
+  const pw = el.offsetWidth || 312;
+  const ph = el.offsetHeight || 200;
+  let left = Math.min(window.innerWidth - pw - 12, Math.max(12, r.left + 120));
+  let top = Math.min(window.innerHeight - ph - 12, Math.max(68, r.top + 8));
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+  if (typeof onMount === 'function') onMount(el);
+}
 
 // ---------- Auth Verification & Shell Transitions ----------
 function showScreen(id) {
@@ -1123,8 +1196,7 @@ async function verifyAdminAndBoot(user) {
       : (FLAT_NAV.find(n => !n.href && hasPermission(state.admin, n.perm))?.id || 'dashboard');
     const startItem = FLAT_NAV.find(n => n.id === startRoute) || FLAT_NAV[0];
     state.route = startItem.id;
-    document.getElementById('page-title').textContent = startItem.label;
-    document.getElementById('page-subtitle').textContent = startItem.subtitle;
+    updateBreadcrumb(startItem);
     applyDynamicBranding();
     renderSidebar();
     document.getElementById('view-root').innerHTML = renderViewSkeleton(startItem.id);
@@ -1146,7 +1218,11 @@ function bindGlobalEvents() {
   document.getElementById('mobile-menu-btn').innerHTML = icon('menu', 18);
   document.getElementById('signout-btn').innerHTML = icon('logout', 16);
   document.getElementById('topbar-refresh-btn').innerHTML = icon('refresh', 16);
+  document.getElementById('topbar-bell-icon').innerHTML = icon('bell', 16);
+  document.getElementById('topbar-settings-icon').innerHTML = icon('settings', 16);
   document.querySelector('.qs-icon').innerHTML = icon('search', 14);
+  document.getElementById('topbar-bell-btn').onclick = () => navigate('action-center');
+  document.getElementById('topbar-settings-btn').onclick = () => navigate('settings');
 
   // Mobile sidebar toggle
   document.getElementById('mobile-menu-btn').onclick = () => {
@@ -1190,8 +1266,12 @@ function bindGlobalEvents() {
     if (activeKebabPortal && !activeKebabPortal.contains(e.target) && !e.target.closest?.('[data-kebab]')) {
       closeKebabMenu();
     }
+    const qp = document.getElementById('quick-peek');
+    if (qp && !qp.classList.contains('hidden') && !qp.contains(e.target) && !e.target.closest?.('[data-qp-row]')) {
+      closeQuickPeek();
+    }
   });
-  window.addEventListener('scroll', closeKebabMenu, true);
+  window.addEventListener('scroll', () => { closeKebabMenu(); closeQuickPeek(); }, true);
 
   // Modals / Drawers / Command palette
   document.getElementById('modal-close-btn').onclick = () => { closeKebabMenu(); closeModal(); };
@@ -1211,6 +1291,7 @@ function bindGlobalEvents() {
     }
     if (e.key === 'Escape') {
       if (activeKebabPortal) closeKebabMenu();
+      else if (!document.getElementById('quick-peek')?.classList.contains('hidden')) closeQuickPeek();
       else if (!document.getElementById('command-modal').classList.contains('hidden')) closeCommandPalette();
       else if (!document.getElementById('modal-overlay').classList.contains('hidden')) closeModal();
       else if (!document.getElementById('drawer-overlay').classList.contains('hidden')) closeDrawer();

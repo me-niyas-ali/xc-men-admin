@@ -439,6 +439,35 @@ export async function renderProducts(root, { app, params = {} }) {
       </div>
     </div>
 
+    ${(() => {
+      let lowOut = 0, invVal = 0;
+      state.cache.products.forEach(p => {
+        const entries = Object.entries(p.sizeStock || {});
+        const tot = entries.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
+        invVal += tot * (getCostPrice(p.id) || 0);
+        if (tot <= 0 || tot <= 10) lowOut++;
+      });
+      return `
+      <div class="ox-kpi-grid mb-4">
+        <div class="ox-kpi-card static">
+          <div class="ox-kpi-top"><div class="ox-kpi-title"><span class="ox-kpi-icon violet">${icon('box', 16)}</span><span class="ox-kpi-label">Total Products</span></div></div>
+          <div class="ox-kpi-bottom"><span class="ox-kpi-value">${fmtNum(state.cache.products.length)}</span><span class="ox-trend flat">${fmtNum(filtered.length)} shown</span></div>
+        </div>
+        <div class="ox-kpi-card static">
+          <div class="ox-kpi-top"><div class="ox-kpi-title"><span class="ox-kpi-icon teal">${icon('checkCircle', 16)}</span><span class="ox-kpi-label">Size-Level SKUs</span></div></div>
+          <div class="ox-kpi-bottom"><span class="ox-kpi-value">${fmtNum(allSkuRows.length)}</span><span class="ox-trend ${duplicates.length ? 'down' : 'up'}">${duplicates.length ? `${duplicates.length} dup` : 'All unique'}</span></div>
+        </div>
+        <div class="ox-kpi-card static">
+          <div class="ox-kpi-top"><div class="ox-kpi-title"><span class="ox-kpi-icon gold">${icon('wallet', 16)}</span><span class="ox-kpi-label">Stock Value (Cost)</span></div></div>
+          <div class="ox-kpi-bottom"><span class="ox-kpi-value">${esc(fmtMoney(invVal))}</span><span class="ox-trend flat">Private</span></div>
+        </div>
+        <button type="button" class="ox-kpi-card" id="prod-kpi-low">
+          <div class="ox-kpi-top"><div class="ox-kpi-title"><span class="ox-kpi-icon coral">${icon('alertTriangle', 16)}</span><span class="ox-kpi-label">Low / Out (≤10)</span></div><span class="ox-kpi-arrow">${icon('arrowUpRight', 15)}</span></div>
+          <div class="ox-kpi-bottom"><span class="ox-kpi-value">${fmtNum(lowOut)}</span><span class="ox-trend ${lowOut ? 'warn' : 'up'}">${lowOut ? 'Filter now' : 'Healthy'}</span></div>
+        </button>
+      </div>`;
+    })()}
+
     ${duplicates.length
       ? `<div class="alert alert-danger"><strong>Duplicate SKU Alert:</strong> ${duplicates.map(([k, list]) => `<code class="mono">${esc(k)}</code> (${list.length} occurrences)`).join(', ')} — edit products to ensure uniqueness.</div>`
       : `<div class="alert alert-success">All ${allSkuRows.length} size-level SKUs are unique across the catalog. Tip: USB barcode scanners work in the search box (press Enter to lookup).</div>`}
@@ -677,6 +706,7 @@ export async function renderProducts(root, { app, params = {} }) {
     ];
   });
 
+  root.querySelector('#prod-kpi-low')?.addEventListener('click', () => { prodUi.stock = prodUi.stock === 'low' ? '' : 'low'; prodUi.page = 1; renderProducts(root, { app }); });
   root.querySelector('#prod-scan-btn').onclick = () => openBarcodeScannerModal(root, app, allSkuRows);
   root.querySelector('#prod-print-sheet').onclick = () => {
     const subset = filtered.flatMap(p => skusByProduct.get(p.id) || []).slice(0, 60);

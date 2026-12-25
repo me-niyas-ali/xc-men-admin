@@ -35,42 +35,31 @@ function activeItemsOf(order) {
 }
 
 // ============================================================================
-// 1. DASHBOARD (Redesigned Executive Overview — Live Firestore Data)
+// 1. OVERVIEW (Simple Store Snapshot) & ACTION CENTER (Daily To-Do Desk)
 // ============================================================================
-let dashState = { preset: '30d', customStart: '', customEnd: '', chartMode: 'revenue', rankTab: 'categories' };
+let dashState = { preset: '30d', customStart: '', customEnd: '', chartMode: 'revenue' };
+let actionState = { tab: 'all' };
 
-function renderHeroSparkline(points) {
-  if (!points || points.length < 2) {
-    return `<svg viewBox="0 0 280 54" width="100%" height="54" preserveAspectRatio="none"><line x1="0" y1="36" x2="280" y2="36" stroke="rgba(217,169,92,0.35)" stroke-width="2" stroke-dasharray="4 4"/></svg>`;
-  }
-  const vals = points.map(p => Number(p.value || 0));
-  const max = Math.max(1, ...vals);
-  const min = Math.min(0, ...vals);
-  const span = Math.max(1, max - min);
-  const coords = vals.map((v, i) => {
-    const x = 2 + (i / (vals.length - 1)) * 272;
-    const y = 48 - ((v - min) / span) * 40;
-    return [x, y];
-  });
-  const line = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  const area = `${line} L274,54 L2,54 Z`;
-  const last = coords[coords.length - 1];
-  return `<svg viewBox="0 0 280 54" width="100%" height="54" preserveAspectRatio="none">
-    <defs>
-      <linearGradient id="dashHeroGrad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#d9a95c" stop-opacity="0.38"/>
-        <stop offset="100%" stop-color="#d9a95c" stop-opacity="0"/>
-      </linearGradient>
-    </defs>
-    <path d="${area}" fill="url(#dashHeroGrad)"/>
-    <path d="${line}" fill="none" stroke="#d9a95c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.4" fill="#fff" stroke="#d9a95c" stroke-width="2"/>
-  </svg>`;
+function computePrevRange(range) {
+  if (!range?.start || !range?.end) return null;
+  const spanMs = Math.max(86400000, range.end.getTime() - range.start.getTime() + 1);
+  return {
+    start: new Date(range.start.getTime() - spanMs),
+    end: new Date(range.start.getTime() - 1)
+  };
+}
+
+function greetingForNow(name) {
+  const hr = new Date().getHours();
+  const sal = hr < 12 ? 'Good morning' : (hr < 17 ? 'Good afternoon' : 'Good evening');
+  const first = String(name || 'Admin').trim().split(/\s+/)[0] || 'Admin';
+  return `${sal}, ${first}`;
 }
 
 export async function renderDashboard(root, { app }) {
   const { state, fmtMoney, getCostPrice, currency } = app;
   const range = computeDateRange(dashState.preset, dashState.customStart, dashState.customEnd);
+  const prevRange = computePrevRange(range);
 
   const ordersAll = state.cache.orders;
   const orders = ordersAll.filter(o => inRange(o.createdAt || o.createdAtMs, range));
@@ -78,9 +67,7 @@ export async function renderDashboard(root, { app }) {
   const products = state.cache.products;
   const returns = state.cache.returns;
 
-  // Financial metrics (clearly separated, tabular 2dp via fmtMoney)
   const totalRevenue = nonCancelled.reduce((s, o) => s + Number(o.total || 0), 0);
-  const totalDiscounts = nonCancelled.reduce((s, o) => s + Number(o.discount || 0), 0);
   const totalRefunds = orders.reduce((s, o) => s + Number(o.refundedAmount || 0), 0);
   const netSales = Math.max(0, totalRevenue - totalRefunds);
   const avgOrderValue = nonCancelled.length ? totalRevenue / nonCancelled.length : 0;
@@ -95,54 +82,57 @@ export async function renderDashboard(root, { app }) {
   const estimatedGrossProfit = netSales - estimatedCogs;
   const marginPct = netSales > 0 ? ((estimatedGrossProfit / netSales) * 100) : 0;
 
-  // Status counts
-  const countStatus = (st) => orders.filter(o => String(o.status || '').toLowerCase() === st).length;
-  const pendingOrders = countStatus('pending');
-  const confirmedOrders = countStatus('confirmed');
-  const shippedOrders = countStatus('shipped');
-  const deliveredOrders = countStatus('delivered');
-  const cancelledOrders = countStatus('cancelled');
-  const totalOrderCount = orders.length;
-
-  // Payment breakdown
-  const codOrdersList = nonCancelled.filter(o => String(o.paymentMethod || '').toUpperCase() === 'COD');
-  const upiOrdersList = nonCancelled.filter(o => String(o.paymentMethod || '').toUpperCase() === 'UPI');
-  const codSales = codOrdersList.reduce((s, o) => s + Number(o.total || 0), 0);
-  const codCollectedSales = codOrdersList.filter(o => o.paymentVerified || ['paid', 'collected'].includes(String(o.paymentStatus || '').toLowerCase()))
-    .reduce((s, o) => s + Number(o.total || 0), 0);
-  const upiSales = upiOrdersList.reduce((s, o) => s + Number(o.total || 0), 0);
-  const pendingUpi = ordersAll.filter(o =>
-    String(o.paymentMethod || '').toUpperCase() === 'UPI' && !o.paymentVerified &&
-    !['rejected'].includes(String(o.paymentStatus || '').toLowerCase()) &&
-    String(o.status || '').toLowerCase() !== 'cancelled'
-  ).length;
-  const unpaidCodCount = ordersAll.filter(o =>
-    String(o.paymentMethod || '').toUpperCase() === 'COD' && !o.paymentVerified &&
-    !['paid', 'collected', 'failed', 'rejected'].includes(String(o.paymentStatus || '').toLowerCase()) &&
-    String(o.status || '').toLowerCase() !== 'cancelled'
-  ).length;
-  const pendingReturns = returns.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status)).length;
-
-  // Product & inventory stats
-  const activeProducts = products.filter(p => p.active !== false).length;
-  let outOfStockProducts = 0;
-  let lowStockProducts = 0;
-  let inventoryValuation = 0;
-  products.forEach(p => {
-    const stockMap = p.sizeStock || {};
-    const reorderMap = p.reorderLevels || {};
-    const vals = Object.entries(stockMap);
-    const totalQty = vals.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
-    const cost = getCostPrice(p.id);
-    inventoryValuation += totalQty * (cost || 0);
-    if (totalQty <= 0) outOfStockProducts++;
-    else if (vals.some(([sz, q]) => Number(q || 0) <= Number(reorderMap[sz] ?? p.defaultReorderLevel ?? 5))) {
-      lowStockProducts++;
+  // Real period-over-period delta (only shown when prior equal range exists & has sales)
+  let salesDeltaBadge = '';
+  if (prevRange) {
+    const prevOrders = ordersAll.filter(o => inRange(o.createdAt || o.createdAtMs, prevRange) && String(o.status || '').toLowerCase() !== 'cancelled');
+    const prevRev = prevOrders.reduce((s, o) => s + Number(o.total || 0), 0);
+    if (prevRev > 0) {
+      const pct = ((netSales - prevRev) / prevRev) * 100;
+      const cls = pct >= 0 ? 'up' : 'down';
+      salesDeltaBadge = `<span class="ox-trend ${cls}">${pct >= 0 ? '▲' : '▼'} ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%</span>`;
+    } else {
+      salesDeltaBadge = `<span class="ox-trend flat">Gross ${esc(fmtMoney(totalRevenue))}</span>`;
     }
-  });
-  const inStockCount = Math.max(0, products.length - outOfStockProducts - lowStockProducts);
+  } else {
+    salesDeltaBadge = `<span class="ox-trend flat">Gross ${esc(fmtMoney(totalRevenue))}</span>`;
+  }
 
-  // Trends bucketed by day
+  // Customers & returning count
+  const orderCountByCust = new Map();
+  ordersAll.forEach(o => {
+    const key = String(o.customerId || o.customerPhone || o.customerEmail || '').trim().toLowerCase();
+    if (key) orderCountByCust.set(key, (orderCountByCust.get(key) || 0) + 1);
+  });
+  const returningCustomers = [...orderCountByCust.values()].filter(n => n > 1).length;
+  const totalCustomers = state.cache.users.length || orderCountByCust.size;
+
+  // Attention counts (live across all open items)
+  const pendingConfirm = ordersAll.filter(o => String(o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o)).length;
+  const pendingUpi = ordersAll.filter(o => isUnverifiedUpi(o)).length;
+  const unpaidCod = ordersAll.filter(o => isUnpaidCod(o)).length;
+  const pendingReturns = returns.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status)).length;
+  const urgentTotal = pendingConfirm + pendingUpi + pendingReturns;
+
+  // Payment split in selected range
+  const codSales = nonCancelled.filter(o => String(o.paymentMethod || '').toUpperCase() === 'COD').reduce((s, o) => s + Number(o.total || 0), 0);
+  const upiSales = nonCancelled.filter(o => String(o.paymentMethod || '').toUpperCase() === 'UPI').reduce((s, o) => s + Number(o.total || 0), 0);
+  const payDen = Math.max(1, codSales + upiSales);
+  const upiPct = (codSales + upiSales) > 0 ? Math.round((upiSales / payDen) * 100) : 0;
+  const codPct = (codSales + upiSales) > 0 ? 100 - upiPct : 0;
+
+  // Stock health
+  let outOfStock = 0, lowStock = 0;
+  products.forEach(p => {
+    const entries = Object.entries(p.sizeStock || {});
+    const totalQty = entries.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
+    if (totalQty <= 0) outOfStock++;
+    else if (entries.some(([sz, q]) => Number(q || 0) <= Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5))) lowStock++;
+  });
+  const healthyStock = Math.max(0, products.length - outOfStock - lowStock);
+  const prodDen = Math.max(1, products.length);
+
+  // Trend series
   const dayBuckets = new Map();
   nonCancelled.forEach(o => {
     const d = getOrderDate(o);
@@ -158,352 +148,371 @@ export async function renderDashboard(root, { app }) {
   const revTrend = sortedKeys.map(k => ({ label: dayBuckets.get(k).label, value: Number(dayBuckets.get(k).revenue.toFixed(2)) }));
   const ordTrend = sortedKeys.map(k => ({ label: dayBuckets.get(k).label, value: dayBuckets.get(k).orders }));
 
-  // Sales rankings
-  const catMap = {}, prodMap = {}, sizeMap = {}, colMap = {};
+  // Top 4 Best Selling Products
   const prodLookup = Object.fromEntries(products.map(p => [p.id, p]));
+  const bestMap = new Map();
   nonCancelled.forEach(o => {
     activeItemsOf(o).forEach(it => {
       if (it.activeQty <= 0) return;
-      const rev = it.activeQty * Number(it.unitPrice ?? it.price ?? 0);
       const pRef = prodLookup[it.productId];
-      const cat = it.category || pRef?.categoryName || pRef?.category || 'Uncategorized';
-      catMap[cat] = (catMap[cat] || 0) + rev;
-      const pName = it.title || it.productTitle || pRef?.title || 'Product';
-      prodMap[pName] = (prodMap[pName] || 0) + rev;
-      const sz = it.size || 'FS';
-      sizeMap[sz] = (sizeMap[sz] || 0) + it.activeQty;
-      const col = it.colour || pRef?.colour || 'Standard';
-      colMap[col] = (colMap[col] || 0) + it.activeQty;
+      const key = it.productId || it.title || 'item';
+      const prev = bestMap.get(key) || {
+        id: it.productId || '',
+        code: (it.styleCode || pRef?.styleCode || 'XC').toUpperCase(),
+        title: it.title || it.productTitle || pRef?.title || 'Product',
+        img: safeUrl((pRef?.images || [])[0] || ''),
+        hex: pRef?.colourHex || '#141518',
+        units: 0,
+        rev: 0
+      };
+      prev.units += it.activeQty;
+      prev.rev += it.activeQty * Number(it.unitPrice ?? it.price ?? 0);
+      bestMap.set(key, prev);
     });
   });
-  const topRank = (obj, n = 6) => Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, n).map(([label, value]) => ({ label, value }));
+  const bestList = [...bestMap.values()].sort((a, b) => b.rev - a.rev).slice(0, 4);
+  const maxBestRev = Math.max(1, ...bestList.map(b => b.rev));
 
-  const paySegments = [
-    { label: 'COD', value: Number(codSales.toFixed(2)), color: '#141619' },
-    { label: 'UPI', value: Number(upiSales.toFixed(2)), color: '#b47b2b' }
+  const presets = [
+    ['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 Days'],
+    ['30d', 'Last 30 Days'], ['this_month', 'This Month'], ['last_month', 'Last Month'], ['all', 'All Time']
   ];
-  const otherSales = Math.max(0, totalRevenue - codSales - upiSales);
-  if (otherSales > 0) paySegments.push({ label: 'Other', value: Number(otherSales.toFixed(2)), color: '#767d87' });
-
-  // Funnel segments
-  const funnelSteps = [
-    { key: 'total', label: 'Total', count: totalOrderCount, color: '#141619', queue: 'all' },
-    { key: 'pending', label: 'Pending', count: pendingOrders, color: '#b47b2b', queue: 'to_confirm' },
-    { key: 'confirmed', label: 'Confirmed', count: confirmedOrders, color: '#2563eb', queue: 'ready_to_ship' },
-    { key: 'shipped', label: 'Shipped', count: shippedOrders, color: '#0284c7', queue: 'shipped' },
-    { key: 'delivered', label: 'Delivered', count: deliveredOrders, color: '#157347', queue: 'delivered' },
-    { key: 'cancelled', label: 'Cancelled', count: cancelledOrders, color: '#b42318', queue: 'cancelled' }
-  ];
-  const funnelTotal = Math.max(1, pendingOrders + confirmedOrders + shippedOrders + deliveredOrders + cancelledOrders);
-
-  // Recent orders (newest 6 overall or in range)
-  const recentOrders = (orders.length ? orders : ordersAll).slice(0, 6);
-
-  // Quick presets for segmented control + overflow select
-  const quickPresets = [['today', 'Today'], ['7d', '7D'], ['30d', '30D'], ['this_month', 'Month'], ['all', 'All']];
-  const extraPresets = [['yesterday', 'Yesterday'], ['last_month', 'Last month'], ['custom', 'Custom range']];
-
-  const attentionPills = [
-    pendingUpi > 0 ? { label: `${pendingUpi} UPI to verify`, route: 'payments', danger: false } : null,
-    unpaidCodCount > 0 ? { label: `${unpaidCodCount} COD pending`, route: 'payments', danger: false } : null,
-    pendingReturns > 0 ? { label: `${pendingReturns} Return request${pendingReturns === 1 ? '' : 's'}`, route: 'returns', danger: false } : null,
-    outOfStockProducts > 0 ? { label: `${outOfStockProducts} Out of stock`, route: 'inventory', danger: true } : null,
-    lowStockProducts > 0 ? { label: `${lowStockProducts} Low stock`, route: 'inventory', danger: false } : null
-  ].filter(Boolean);
-
-  const rankConfig = {
-    categories: { items: topRank(catMap), fmt: fmtMoney, barClass: '' },
-    products: { items: topRank(prodMap), fmt: fmtMoney, barClass: 'accent' },
-    sizes: { items: topRank(sizeMap), fmt: (v) => `${fmtNum(v)} units`, barClass: 'info' },
-    colourways: { items: topRank(colMap), fmt: (v) => `${fmtNum(v)} units`, barClass: 'accent' }
-  };
-  const activeRank = rankConfig[dashState.rankTab] || rankConfig.categories;
-  const codSharePct = totalRevenue > 0 ? ((codSales / totalRevenue) * 100).toFixed(1) : '0.0';
-  const upiSharePct = totalRevenue > 0 ? ((upiSales / totalRevenue) * 100).toFixed(1) : '0.0';
 
   root.innerHTML = `
-    <div class="dash-wrap">
-      <!-- Command Header -->
-      <div class="dash-head">
-        <div>
-          <h2 class="dash-head-title">${esc(app.storeName())} Dashboard</h2>
-          <p class="dash-head-sub">Live business snapshot for <strong>${esc(range.label)}</strong> · ${fmtNum(nonCancelled.length)} valid order(s)</p>
+    <div class="ox-ov-wrap">
+      <!-- Simple Greeting Header -->
+      <div class="view-header" style="margin-bottom:0">
+        <div class="view-header-meta">
+          <h2 style="font-size:24px;letter-spacing:-0.025em">${esc(greetingForNow(state.admin?.displayName))}</h2>
+          <p>A simple snapshot of how <strong>${esc(app.storeName())}</strong> is doing · ${esc(range.label)}</p>
         </div>
-        <div class="dash-controls">
-          <div class="dash-seg" role="tablist" aria-label="Date range">
-            ${quickPresets.map(([val, lbl]) => `<button type="button" class="dash-seg-btn ${dashState.preset === val ? 'active' : ''}" data-dp="${val}">${lbl}</button>`).join('')}
-          </div>
-          <div class="dash-actions-row">
-            <select id="dash-preset" class="dash-preset-select" aria-label="More date ranges">
-              <option value="">More ranges…</option>
-              ${extraPresets.map(([val, lbl]) => `<option value="${val}" ${dashState.preset === val ? 'selected' : ''}>${lbl}</option>`).join('')}
-            </select>
-            <button type="button" class="btn btn-primary btn-sm" id="dash-new-order">${icon('plus', 14)} Create Order</button>
-          </div>
+        <div class="btn-row">
+          <select id="dash-preset" style="width:auto;min-width:140px;height:38px;border-radius:10px" aria-label="Dashboard date range">
+            ${presets.map(([v, l]) => `<option value="${v}" ${dashState.preset === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+          <button type="button" class="btn btn-primary" id="dash-new-order" style="height:38px;border-radius:10px">${icon('plus', 15)} New Order</button>
         </div>
       </div>
 
-      ${dashState.preset === 'custom' ? `
-        <div class="dash-custom-bar">
-          <span class="text-xs fw-600 text-muted">Custom Range</span>
-          <div class="dash-custom-dates">
-            <input type="date" id="dash-start" value="${esc(dashState.customStart)}" aria-label="Start date"/>
-            <span class="text-xs text-muted dash-date-sep">to</span>
-            <input type="date" id="dash-end" value="${esc(dashState.customEnd)}" aria-label="End date"/>
+      <!-- Row 1: 4 Simple Store KPIs -->
+      <div class="ox-kpi-grid">
+        <button type="button" class="ox-kpi-card" data-jump="reports">
+          <div class="ox-kpi-top">
+            <div class="ox-kpi-title">
+              <span class="ox-kpi-icon mint">${icon('wallet', 16)}</span>
+              <span class="ox-kpi-label">Net Sales</span>
+            </div>
+            <span class="ox-kpi-arrow">${icon('arrowUpRight', 15)}</span>
           </div>
-          <button type="button" id="dash-apply-custom" class="btn btn-primary btn-sm">Apply</button>
-        </div>` : ''}
+          <div class="ox-kpi-bottom">
+            <span class="ox-kpi-value">${esc(fmtMoney(netSales))}</span>
+            ${salesDeltaBadge}
+          </div>
+        </button>
 
-      <!-- Action / Attention Strip -->
-      ${attentionPills.length ? `
-        <div class="dash-attention">
-          <span class="dash-att-label">${icon('alertTriangle', 13)} Needs Attention</span>
-          ${attentionPills.map(p => `<button type="button" class="dash-att-pill ${p.danger ? 'danger' : ''}" data-jump="${p.route}"><span class="dot"></span>${esc(p.label)}</button>`).join('')}
-        </div>` : ''}
+        <button type="button" class="ox-kpi-card" data-jump="reports">
+          <div class="ox-kpi-top">
+            <div class="ox-kpi-title">
+              <span class="ox-kpi-icon violet">${icon('chart', 16)}</span>
+              <span class="ox-kpi-label">Est. Profit *</span>
+            </div>
+            <span class="ox-kpi-arrow">${icon('arrowUpRight', 15)}</span>
+          </div>
+          <div class="ox-kpi-bottom">
+            <span class="ox-kpi-value">${esc(fmtMoney(estimatedGrossProfit))}</span>
+            <span class="ox-trend ${estimatedGrossProfit >= 0 ? 'flat' : 'down'}">${marginPct.toFixed(1)}% margin</span>
+          </div>
+        </button>
 
-      <!-- Executive Hero Row -->
-      <div class="dash-hero-grid">
-        <div class="dash-hero-card">
-          <div>
-            <div class="dash-hero-eyebrow">
-              <span>Net Sales</span>
-              <span class="dash-hero-badge">${esc(range.label)}</span>
+        <button type="button" class="ox-kpi-card" data-jump-queue="all">
+          <div class="ox-kpi-top">
+            <div class="ox-kpi-title">
+              <span class="ox-kpi-icon sky">${icon('bag', 16)}</span>
+              <span class="ox-kpi-label">Total Orders</span>
             </div>
-            <div class="dash-hero-value">${esc(fmtMoney(netSales))}</div>
+            <span class="ox-kpi-arrow">${icon('arrowUpRight', 15)}</span>
           </div>
-          <div class="dash-hero-spark">${renderHeroSparkline(revTrend)}</div>
-          <div class="dash-hero-meta">
-            <div class="dash-hero-meta-item"><span>Gross Rev</span><strong>${esc(fmtMoney(totalRevenue))}</strong></div>
-            <div class="dash-hero-meta-item"><span>Discounts</span><strong>${esc(fmtMoney(totalDiscounts))}</strong></div>
-            <div class="dash-hero-meta-item"><span>Refunds</span><strong>${esc(fmtMoney(totalRefunds))}</strong></div>
+          <div class="ox-kpi-bottom">
+            <span class="ox-kpi-value">${fmtNum(nonCancelled.length)}</span>
+            <span class="ox-trend flat">Avg ${esc(fmtMoney(avgOrderValue))}</span>
           </div>
-        </div>
+        </button>
 
-        <div class="dash-kpi-2x2">
-          <div class="dash-metric-card">
-            <div class="dash-metric-top">
-              <span class="dash-metric-label">Est. Gross Profit *</span>
-              <span class="dash-metric-tag ${estimatedGrossProfit >= 0 ? 'good' : 'warn'}">${marginPct.toFixed(1)}% margin</span>
+        <button type="button" class="ox-kpi-card" data-jump="customers">
+          <div class="ox-kpi-top">
+            <div class="ox-kpi-title">
+              <span class="ox-kpi-icon amber">${icon('users', 16)}</span>
+              <span class="ox-kpi-label">Customers</span>
             </div>
-            <div class="dash-metric-value">${esc(fmtMoney(estimatedGrossProfit))}</div>
-            <div class="dash-metric-sub">Net sales − item cost price</div>
+            <span class="ox-kpi-arrow">${icon('arrowUpRight', 15)}</span>
           </div>
-          <div class="dash-metric-card">
-            <div class="dash-metric-top">
-              <span class="dash-metric-label">Average Order Value</span>
-              <span class="dash-metric-tag">${fmtNum(nonCancelled.length)} valid</span>
-            </div>
-            <div class="dash-metric-value">${esc(fmtMoney(avgOrderValue))}</div>
-            <div class="dash-metric-sub">Excludes cancelled orders</div>
+          <div class="ox-kpi-bottom">
+            <span class="ox-kpi-value">${fmtNum(totalCustomers)}</span>
+            <span class="ox-trend up">${fmtNum(returningCustomers)} returning</span>
           </div>
-          <div class="dash-metric-card">
-            <div class="dash-metric-top">
-              <span class="dash-metric-label">COD Sales</span>
-              <span class="dash-metric-tag">${codSharePct}% share</span>
-            </div>
-            <div class="dash-metric-value">${esc(fmtMoney(codSales))}</div>
-            <div class="dash-metric-sub">Collected: ${esc(fmtMoney(codCollectedSales))}</div>
-          </div>
-          <div class="dash-metric-card">
-            <div class="dash-metric-top">
-              <span class="dash-metric-label">UPI Sales</span>
-              <span class="dash-metric-tag ${pendingUpi ? 'warn' : 'accent'}">${pendingUpi ? `${pendingUpi} pending` : `${upiSharePct}% share`}</span>
-            </div>
-            <div class="dash-metric-value">${esc(fmtMoney(upiSales))}</div>
-            <div class="dash-metric-sub">Manual UTR verification</div>
-          </div>
-        </div>
+        </button>
       </div>
 
-      <!-- Order Fulfillment Funnel -->
-      <div class="dash-funnel-card">
-        <div class="dash-funnel-head">
-          <h3>Order Fulfillment Pipeline</h3>
-          <button type="button" class="btn btn-sm btn-ghost" data-jump="orders">Open Orders →</button>
-        </div>
-        <div class="dash-funnel-bar" aria-hidden="true">
-          ${funnelSteps.slice(1).filter(s => s.count > 0).map(s => `<div class="dash-funnel-seg" style="width:${((s.count / funnelTotal) * 100).toFixed(2)}%;background:${s.color}" title="${esc(s.label)}: ${s.count}"></div>`).join('')}
-        </div>
-        <div class="dash-funnel-grid">
-          ${funnelSteps.map(s => `
-            <button type="button" class="dash-funnel-cell" data-jump-queue="${s.queue}">
-              <span class="label"><span class="dot" style="background:${s.color}"></span>${esc(s.label)}</span>
-              <span class="val">${fmtNum(s.count)}</span>
-            </button>`).join('')}
-        </div>
-      </div>
-
-      <!-- Main Analytics Split -->
-      <div class="dash-main-grid">
-        <div class="panel dash-trend-panel">
+      <!-- Row 2: Sales Trend Chart + Needs Attention Shortcuts -->
+      <div class="ox-ov-split">
+        <div class="panel" style="display:flex;flex-direction:column">
           <div class="panel-header">
             <div>
-              <h3>${dashState.chartMode === 'revenue' ? 'Revenue Trend' : 'Order Volume Trend'}</h3>
-              <span class="text-xs text-muted">${esc(range.label)} · Daily totals (excl. cancelled)</span>
+              <h3>${dashState.chartMode === 'orders' ? 'Order Trend' : 'Sales Trend'}</h3>
+              <span class="text-xs text-muted">${esc(range.label)} · Excludes cancelled orders</span>
             </div>
             <div class="dash-seg">
-              <button type="button" class="dash-seg-btn ${dashState.chartMode === 'revenue' ? 'active' : ''}" data-cmode="revenue">Revenue</button>
+              <button type="button" class="dash-seg-btn ${dashState.chartMode === 'revenue' ? 'active' : ''}" data-cmode="revenue">Sales</button>
               <button type="button" class="dash-seg-btn ${dashState.chartMode === 'orders' ? 'active' : ''}" data-cmode="orders">Orders</button>
             </div>
           </div>
-          <div class="panel-body dash-trend-body">
-            <div class="chart-box dash-trend-chart">
+          <div class="panel-body" style="flex:1;display:flex;align-items:center">
+            <div class="chart-box" style="width:100%">
               ${dashState.chartMode === 'revenue'
-                ? renderLineChartSvg(revTrend, { valuePrefix: currency(), height: 245 })
-                : renderBarChartSvg(ordTrend, { height: 245 })}
+                ? renderLineChartSvg(revTrend, { valuePrefix: currency(), height: 228 })
+                : renderBarChartSvg(ordTrend, { height: 228 })}
             </div>
-            ${(() => {
-              const pts = dashState.chartMode === 'revenue' ? revTrend : ordTrend;
-              const isRev = dashState.chartMode === 'revenue';
-              const total = pts.reduce((s, p) => s + Number(p.value || 0), 0);
-              const activeDays = pts.length;
-              const avg = activeDays ? total / activeDays : 0;
-              const peak = pts.reduce((best, p) => (!best || Number(p.value || 0) > Number(best.value || 0)) ? p : best, null);
-              const fmtVal = (v) => isRev ? fmtMoney(v) : `${fmtNum(Math.round(v * 10) / 10)}`;
-              return `
-                <div class="dash-trend-stats">
-                  <div class="dash-trend-stat">
-                    <span>Active Days</span>
-                    <strong>${fmtNum(activeDays)}</strong>
-                  </div>
-                  <div class="dash-trend-stat">
-                    <span>Daily Avg</span>
-                    <strong>${esc(isRev ? fmtMoney(avg) : `${avg.toFixed(1)} orders`)}</strong>
-                  </div>
-                  <div class="dash-trend-stat">
-                    <span>Best Day${peak ? ` (${esc(peak.label)})` : ''}</span>
-                    <strong>${peak ? esc(isRev ? fmtMoney(peak.value) : `${fmtNum(peak.value)} orders`) : '—'}</strong>
-                  </div>
-                  <div class="dash-trend-stat">
-                    <span>${isRev ? 'Range Revenue' : 'Range Orders'}</span>
-                    <strong>${esc(isRev ? fmtVal(total) : `${fmtNum(total)} orders`)}</strong>
-                  </div>
-                </div>`;
-            })()}
           </div>
         </div>
 
-        <div class="dash-side-stack">
-          <div class="panel">
-            <div class="panel-header"><h3>Payment Mix</h3><span class="text-xs text-muted">${esc(range.label)}</span></div>
-            <div class="panel-body">
-              <div class="donut-wrap">
-                ${renderDonutSvg(paySegments)}
-                <div class="donut-legend">
-                  ${paySegments.map(s => `<div class="legend-item"><span class="legend-left"><span class="legend-dot" style="background:${s.color}"></span>${esc(s.label)}</span><strong class="tabular">${esc(fmtMoney(s.value))}</strong></div>`).join('')}
+        <div class="panel" style="display:flex;flex-direction:column">
+          <div class="panel-header">
+            <div>
+              <h3>Needs Attention</h3>
+              <span class="text-xs text-muted">Quick links to pending work</span>
+            </div>
+            <span class="ox-trend ${urgentTotal ? 'warn' : 'up'}">${urgentTotal ? `${urgentTotal} urgent` : 'All clear'}</span>
+          </div>
+          <div class="ox-att-list" style="flex:1">
+            <button type="button" class="ox-att-row" data-jump-queue="to_confirm">
+              <div class="ox-att-left">
+                <span class="ox-kpi-icon amber">${icon('clock', 16)}</span>
+                <div style="min-width:0">
+                  <div class="ox-att-title">Orders to confirm</div>
+                  <div class="ox-att-sub">${fmtNum(pendingConfirm)} waiting</div>
                 </div>
               </div>
-            </div>
-          </div>
+              <span class="ox-att-cta">Open →</span>
+            </button>
 
-          <div class="panel">
-            <div class="panel-header"><h3>Catalog &amp; Stock Health</h3><button type="button" class="btn btn-sm btn-ghost" data-jump="inventory">Stock →</button></div>
-            <div class="panel-body">
-              <div class="dash-stat-row">
-                <div class="dash-mini-stat"><span>Products</span><strong>${fmtNum(products.length)}</strong></div>
-                <div class="dash-mini-stat"><span>Active</span><strong>${fmtNum(activeProducts)}</strong></div>
-                <div class="dash-mini-stat"><span>Customers</span><strong>${fmtNum(state.cache.users.length)}</strong></div>
+            <button type="button" class="ox-att-row" data-jump="action-center" data-act-tab="upi">
+              <div class="ox-att-left">
+                <span class="ox-kpi-icon teal">${icon('wallet', 16)}</span>
+                <div style="min-width:0">
+                  <div class="ox-att-title">UPI payments to check</div>
+                  <div class="ox-att-sub">${fmtNum(pendingUpi)} UTR(s) pending</div>
+                </div>
               </div>
-              ${renderRankBars([
-                { label: 'Healthy Stock', value: inStockCount },
-                { label: 'Low Stock', value: lowStockProducts },
-                { label: 'Out of Stock', value: outOfStockProducts }
-              ], { barClass: 'accent' })}
-              <div class="dash-val-banner">
-                <span class="text-muted">Inventory Valuation <span class="text-xs">(cost)</span></span>
-                <strong>${esc(fmtMoney(inventoryValuation))}</strong>
+              <span class="ox-att-cta">Verify →</span>
+            </button>
+
+            <button type="button" class="ox-att-row" data-jump="payments">
+              <div class="ox-att-left">
+                <span class="ox-kpi-icon sky">${icon('truck', 16)}</span>
+                <div style="min-width:0">
+                  <div class="ox-att-title">Open COD collections</div>
+                  <div class="ox-att-sub">${fmtNum(unpaidCod)} order(s) unpaid</div>
+                </div>
               </div>
-            </div>
+              <span class="ox-att-cta">View →</span>
+            </button>
+
+            <button type="button" class="ox-att-row" data-jump="inventory">
+              <div class="ox-att-left">
+                <span class="ox-kpi-icon coral">${icon('alertTriangle', 16)}</span>
+                <div style="min-width:0">
+                  <div class="ox-att-title">Low or out of stock</div>
+                  <div class="ox-att-sub">${fmtNum(lowStock + outOfStock)} product(s) to restock</div>
+                </div>
+              </div>
+              <span class="ox-att-cta">Restock →</span>
+            </button>
           </div>
         </div>
       </div>
 
-      <!-- Recent Orders & Tabbed Top Performers -->
-      <div class="dash-bottom-grid">
+      <!-- Row 3: Best Selling Products + Payment & Stock Snapshot -->
+      <div class="ox-ov-split-eq">
         <div class="panel">
           <div class="panel-header">
-            <h3>Recent Orders</h3>
-            <button type="button" class="btn btn-sm btn-ghost" data-jump="orders">View All →</button>
+            <h3>Best Selling Products</h3>
+            <button type="button" class="btn btn-sm btn-ghost" data-jump="products">All products →</button>
           </div>
-          <div class="table-wrap dash-recent-desktop">
-            <table class="data-table compact">
-              <thead><tr><th>Order</th><th>Customer</th><th>Payment</th><th>Status</th><th class="num">Total</th></tr></thead>
-              <tbody>
-                ${recentOrders.length ? recentOrders.map(o => `
-                  <tr>
-                    <td><strong class="mono clickable-title" data-dord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong><div class="text-xs text-muted">${esc(fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs))}</div></td>
-                    <td><div class="fw-600">${esc(o.customerName || o.shippingAddress?.name || 'Customer')}</div><div class="text-xs text-muted">${esc([o.shippingAddress?.city, o.shippingAddress?.state].filter(Boolean).join(', '))}</div></td>
-                    <td><span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span></td>
-                    <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
-                    <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
-                  </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No orders yet</strong><p>New storefront orders will appear here live.</p></div></td></tr>`}
-              </tbody>
-            </table>
-          </div>
-          <div class="dash-recent-mobile">
-            ${recentOrders.length ? recentOrders.map(o => `
-              <button type="button" class="dash-recent-card" data-dord="${esc(o.id)}">
-                <div class="dash-rc-top">
-                  <strong class="mono">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
-                  <strong class="tabular">${esc(fmtMoney(o.total || 0))}</strong>
-                </div>
-                <div class="dash-rc-mid">
-                  <span class="fw-600 truncate">${esc(o.customerName || o.shippingAddress?.name || 'Customer')}</span>
-                  <span class="text-xs text-muted">${esc(fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs))}</span>
-                </div>
-                <div class="dash-rc-badges">
-                  <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
-                  <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
-                </div>
-              </button>`).join('') : `<div class="empty-state"><strong>No orders yet</strong><p>New storefront orders will appear here live.</p></div>`}
+          <div class="panel-body">
+            ${bestList.length ? `<div class="ox-best-list">
+              ${bestList.map(b => `
+                <button type="button" class="ox-best-row" data-jump="products">
+                  ${b.img ? `<img class="ox-thumb-round" src="${esc(b.img)}" alt="${esc(b.title)}" />` : `<span class="ox-thumb-round">${esc(b.code.slice(-2))}</span>`}
+                  <div style="flex:1;min-width:0">
+                    <div style="display:flex;justify-content:space-between;gap:10px;font-size:13px">
+                      <span class="fw-600 truncate">${esc(b.title)}</span>
+                      <strong class="tabular" style="flex-shrink:0">${esc(fmtMoney(b.rev))}</strong>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
+                      <div class="ox-best-bar-track"><div class="ox-best-bar-fill" style="width:${Math.max(4, (b.rev / maxBestRev) * 100).toFixed(1)}%"></div></div>
+                      <span class="text-xs text-muted tabular" style="flex-shrink:0">${fmtNum(b.units)} sold</span>
+                    </div>
+                  </div>
+                </button>`).join('')}
+            </div>` : `<div class="empty-state" style="padding:28px 16px"><strong>No sales in this range</strong><p>Best-selling items will appear automatically as orders come in.</p></div>`}
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-header" style="flex-wrap:wrap;gap:8px">
-            <h3>Top Performers</h3>
-            <div class="dash-rank-tabs">
-              ${[['categories', 'Categories'], ['products', 'Products'], ['sizes', 'Sizes'], ['colourways', 'Colours']].map(([k, lbl]) => `<button type="button" class="dash-rank-tab ${dashState.rankTab === k ? 'active' : ''}" data-rtab-d="${k}">${lbl}</button>`).join('')}
+        <div class="panel" style="display:flex;flex-direction:column;justify-content:space-between">
+          <div class="panel-body" style="display:flex;flex-direction:column;gap:20px;flex:1;justify-content:space-between">
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+                <h3 style="margin:0;font-size:14.5px;font-weight:700">How Customers Paid</h3>
+                <span class="text-xs text-muted">${esc(range.label)}</span>
+              </div>
+              <div class="ox-split-bar">
+                <div class="ox-split-seg" style="width:${upiPct}%;background:#141518"></div>
+                <div class="ox-split-seg" style="width:${codPct}%;background:#cbd5e1"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:12px;margin-top:8px;font-size:12.5px" class="tabular text-muted">
+                <span><strong style="color:var(--ink)">UPI</strong> ${upiPct}% (${esc(fmtMoney(upiSales))})</span>
+                <span><strong style="color:var(--ink)">COD</strong> ${codPct}% (${esc(fmtMoney(codSales))})</span>
+              </div>
             </div>
-          </div>
-          <div class="panel-body">
-            ${renderRankBars(activeRank.items, { valueFormatter: activeRank.fmt, barClass: activeRank.barClass })}
+
+            <div style="padding-top:16px;border-top:1px solid var(--border)">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+                <h3 style="margin:0;font-size:14.5px;font-weight:700">Stock Health</h3>
+                <button type="button" class="btn btn-sm btn-ghost" data-jump="inventory">Open stock →</button>
+              </div>
+              <div class="ox-split-bar">
+                <div class="ox-split-seg" style="width:${(healthyStock / prodDen) * 100}%;background:#1ea861"></div>
+                <div class="ox-split-seg" style="width:${(lowStock / prodDen) * 100}%;background:#f59e0b"></div>
+                <div class="ox-split-seg" style="width:${(outOfStock / prodDen) * 100}%;background:#ef4444"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:10px;margin-top:8px;font-size:12.5px" class="tabular text-muted">
+                <span>${fmtNum(healthyStock)} In stock</span>
+                <span>${fmtNum(lowStock)} Low</span>
+                <span>${fmtNum(outOfStock)} Out</span>
+              </div>
+            </div>
+
+            <div style="padding-top:16px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;gap:8px">
+              <button type="button" class="btn btn-sm btn-secondary" data-jump="products">${icon('plus', 13)} Add Product</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump="coupons">${icon('percent', 13)} Coupons</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump="homepage">${icon('layout', 13)} Homepage</button>
+            </div>
           </div>
         </div>
       </div>
 
-      <div class="alert alert-neutral text-xs">
-        <strong>* Metric Transparency Note:</strong> Estimated Gross Profit = <code>Net Sales − Σ(item costPrice × activeQty)</code>. It excludes payment gateway fees, shipping carrier invoices, packaging, GST filings, and ad spend. Do not treat dashboard estimates as audited accounting figures.
+      <div class="text-xs text-muted" style="padding:0 2px">
+        * Est. Profit = Net Sales − Σ(item costPrice × activeQty). Excludes courier bills, payment fees, packaging, GST &amp; ad spend.
       </div>
     </div>
   `;
 
-  root.querySelectorAll('[data-dp]').forEach(b => b.onclick = () => { dashState.preset = b.dataset.dp; renderDashboard(root, { app }); });
-  root.querySelector('#dash-preset').onchange = (e) => {
-    if (!e.target.value) return;
-    dashState.preset = e.target.value;
-    if (dashState.preset === 'custom' && !dashState.customStart) {
-      const d = new Date(); d.setDate(d.getDate() - 14);
-      dashState.customStart = toInputDate(d);
-      dashState.customEnd = toInputDate(new Date());
-    }
-    renderDashboard(root, { app });
-  };
-  root.querySelector('#dash-apply-custom')?.addEventListener('click', () => {
-    dashState.customStart = root.querySelector('#dash-start').value;
-    dashState.customEnd = root.querySelector('#dash-end').value;
-    renderDashboard(root, { app });
-  });
+  root.querySelector('#dash-preset').onchange = (e) => { dashState.preset = e.target.value; renderDashboard(root, { app }); };
   root.querySelectorAll('[data-cmode]').forEach(b => b.onclick = () => { dashState.chartMode = b.dataset.cmode; renderDashboard(root, { app }); });
-  root.querySelectorAll('[data-rtab-d]').forEach(b => b.onclick = () => { dashState.rankTab = b.dataset.rtabD; renderDashboard(root, { app }); });
-  root.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => app.navigate(b.dataset.jump));
+  root.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => {
+    if (b.dataset.actTab) actionState.tab = b.dataset.actTab;
+    app.navigate(b.dataset.jump);
+  });
   root.querySelectorAll('[data-jump-queue]').forEach(b => b.onclick = () => {
     orderUi.queue = b.dataset.jumpQueue || 'all';
     orderUi.page = 1;
     app.navigate('orders');
   });
-  root.querySelectorAll('[data-dord]').forEach(el => el.onclick = () => openOrderDrawer(el.dataset.dord, app, () => renderDashboard(root, { app })));
   root.querySelector('#dash-new-order')?.addEventListener('click', () => openCreateOrderModal(app, () => renderDashboard(root, { app })));
+}
+
+export async function renderActionCenter(root, { app }) {
+  const { state, fmtMoney } = app;
+  const ordersAll = state.cache.orders;
+  const returnsAll = state.cache.returns;
+  const products = state.cache.products;
+
+  const toConfirm = ordersAll.filter(o => String(o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o));
+  const upiQueue = ordersAll.filter(o => isUnverifiedUpi(o));
+  const codQueue = ordersAll.filter(o => isUnpaidCod(o));
+  const returnQueue = returnsAll.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status));
+  const lowStockList = products.filter(p => {
+    const entries = Object.entries(p.sizeStock || {});
+    const total = entries.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
+    return total <= 0 || entries.some(([sz, q]) => Number(q || 0) <= Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5));
+  });
+
+  const tasks = [
+    ...toConfirm.map(o => ({ kind: 'confirm', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'To Confirm', badge: 'badge-warning', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.shippingAddress?.city || '—'} · ${o.paymentMethod || 'COD'} · ${fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs)}`, amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o })),
+    ...upiQueue.map(o => ({ kind: 'upi', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'Verify UPI', badge: 'badge-info', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.utr ? `UTR: ${o.utr}` : 'UTR not submitted'} · Confirm exact credit in bank app`, amt: fmtMoney(o.total || 0), copyVal: o.utr || o.orderNumber || o.id, order: o })),
+    ...codQueue.map(o => ({ kind: 'cod', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'COD Open', badge: 'badge-accent', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.status || 'Pending'} · Collect ${fmtMoney(getCodCollectionAmount(o))}`, amt: fmtMoney(getCodCollectionAmount(o)), copyVal: o.customerPhone || o.orderNumber || o.id, order: o })),
+    ...returnQueue.map(r => ({ kind: 'returns', id: r.id, ref: r.orderNumber || r.orderId || r.id.slice(0, 10), tag: 'Return (7d)', badge: 'badge-warning', title: r.customerName || 'Customer', sub: `${r.type || 'Return'} · ${r.status || 'Requested'}`, amt: r.refundAmount ? fmtMoney(r.refundAmount) : 'Inspect', copyVal: r.orderNumber || r.orderId || r.id })),
+    ...lowStockList.map(p => {
+      const tot = Object.values(p.sizeStock || {}).reduce((s, q) => s + Math.max(0, Number(q || 0)), 0);
+      return { kind: 'stock', id: p.id, ref: (p.styleCode || 'UNASSIGNED').toUpperCase(), tag: tot <= 0 ? 'Out of Stock' : 'Low Stock', badge: 'badge-danger', title: p.title || 'Product', sub: `${p.colour || 'Standard'} · ${fmtNum(tot)} total unit(s) left`, amt: `${fmtNum(tot)} left`, copyVal: (p.styleCode || '').toUpperCase() };
+    })
+  ];
+
+  const tabCounts = {
+    all: tasks.length, confirm: toConfirm.length, upi: upiQueue.length,
+    cod: codQueue.length, returns: returnQueue.length, stock: lowStockList.length
+  };
+  const visible = actionState.tab === 'all' ? tasks : tasks.filter(t => t.kind === actionState.tab);
+
+  root.innerHTML = `
+    <div class="view-header">
+      <div class="view-header-meta">
+        <h2 style="font-size:24px;letter-spacing:-0.025em">Action Center</h2>
+        <p>${tasks.length ? `${tasks.length} item(s) waiting across orders, UPI, COD, returns &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn btn-secondary" id="ac-back-ov">← Back to Overview</button>
+      </div>
+    </div>
+
+    <div class="tabs">
+      ${[['all','All'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['stock','Low Stock']].map(([k, l]) =>
+        `<button type="button" class="tab-btn ${actionState.tab === k ? 'active' : ''}" data-actab="${k}">${l} <span class="tab-count">${tabCounts[k]}</span></button>`
+      ).join('')}
+    </div>
+
+    <div class="panel">
+      ${visible.length ? visible.map(t => `
+        <div class="ox-action-row">
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px">
+              <span class="badge ${t.badge}">${esc(t.tag)}</span>
+              <span class="mono fw-700 text-xs">${esc(t.ref)}</span>
+              ${t.copyVal ? `<button type="button" class="ox-copy-chip" data-ac-copy="${esc(t.copyVal)}">Copy</button>` : ''}
+            </div>
+            <div class="fw-600 text-sm">${esc(t.title)}</div>
+            <div class="text-xs text-muted">${esc(t.sub)}</div>
+          </div>
+          <div class="btn-row" style="flex-shrink:0">
+            <strong class="tabular text-sm">${esc(t.amt)}</strong>
+            ${t.kind === 'confirm' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-confirm="${esc(t.id)}">Confirm</button>` : ''}
+            ${t.kind === 'upi' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-order="${esc(t.id)}">Verify UTR</button>` : ''}
+            ${t.kind === 'cod' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-order="${esc(t.id)}">Open Order</button>` : ''}
+            ${t.kind === 'returns' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-nav="returns">Review →</button>` : ''}
+            ${t.kind === 'stock' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-nav="inventory">Restock →</button>` : ''}
+          </div>
+        </div>`).join('') : `<div class="empty-state"><strong>All caught up!</strong><p>No pending tasks in this queue right now.</p></div>`}
+    </div>
+  `;
+
+  root.querySelector('#ac-back-ov').onclick = () => app.navigate('dashboard');
+  root.querySelectorAll('[data-actab]').forEach(b => b.onclick = () => { actionState.tab = b.dataset.actab; renderActionCenter(root, { app }); });
+  root.querySelectorAll('[data-ac-copy]').forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.acCopy); app.toast(`Copied ${b.dataset.acCopy}`, 'success'); }
+    catch { app.toast('Copy unavailable in this browser.', 'warning'); }
+  });
+  root.querySelectorAll('[data-ac-confirm]').forEach(b => b.onclick = () => app.withBtnLoading(b, async () => {
+    const o = ordersAll.find(x => x.id === b.dataset.acConfirm);
+    if (!o) return;
+    try {
+      await confirmSingleOrder(o, app);
+      await app.refresh(['orders']);
+      app.toast(`Order ${o.orderNumber || o.id} confirmed.`, 'success');
+      renderActionCenter(root, { app });
+    } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+  }, 'Confirming…'));
+  root.querySelectorAll('[data-ac-order]').forEach(b => b.onclick = () => openOrderDrawer(b.dataset.acOrder, app, () => renderActionCenter(root, { app })));
+  root.querySelectorAll('[data-ac-nav]').forEach(b => b.onclick = () => app.navigate(b.dataset.acNav));
 }
 
 // ============================================================================
@@ -1122,20 +1131,45 @@ export async function renderOrders(root, { app, params = {} }) {
   const allVisibleSelected = rows.length > 0 && rows.every(o => orderUi.selected.has(o.id));
   const selectedOrders = allOrders.filter(o => orderUi.selected.has(o.id));
 
+  const kpiCards = [
+    { id: 'all', label: 'Total Orders', icon: 'bag', tone: 'violet', tag: `${fmtNum(baseFiltered.length)} matched` },
+    { id: 'upi_hold', label: 'Pending Payment', icon: 'wallet', tone: 'teal', tag: queueCounts.upi_hold ? 'Verify UTR' : 'Clear', cls: queueCounts.upi_hold ? 'warn' : 'up' },
+    { id: 'to_confirm', label: 'To Confirm', icon: 'clock', tone: 'amber', tag: queueCounts.to_confirm ? 'Action needed' : 'Clear', cls: queueCounts.to_confirm ? 'warn' : 'up' },
+    { id: 'ready_to_ship', label: 'Ready to Ship', icon: 'clipboard', tone: 'sky', tag: 'Pack & label' },
+    { id: 'shipped', label: 'In Transit', icon: 'truck', tone: 'rose', tag: 'With courier' },
+    { id: 'delivered', label: 'Delivered', icon: 'checkCircle', tone: 'mint', tag: 'Completed', cls: 'up' },
+    { id: 'cancelled', label: 'Cancelled', icon: 'xCircle', tone: 'gold', tag: 'Voided', cls: queueCounts.cancelled ? 'down' : 'flat' },
+    { id: 'issues', label: 'Issues / RTO', icon: 'alertTriangle', tone: 'coral', tag: queueCounts.issues ? 'Review' : 'None', cls: queueCounts.issues ? 'down' : 'up' }
+  ];
+
   root.innerHTML = `
     <div class="view-header">
       <div class="view-header-meta">
-        <h2>Orders</h2>
-        <p>${filtered.length} order(s) in this queue · sorted newest first</p>
+        <h2 style="font-size:24px;letter-spacing:-0.025em">Order Management</h2>
+        <p>Monitor orders, payments, and fulfillment in one place.</p>
       </div>
       <div class="btn-row">
-        <button class="btn btn-secondary" id="ord-export-btn">${icon('download', 15)} Export CSV</button>
-        <button class="btn btn-primary" id="ord-create-btn">${icon('plus', 15)} Create Order</button>
+        <button class="btn btn-secondary" id="ord-export-btn" style="height:38px;border-radius:10px">${icon('download', 15)} Export CSV</button>
+        <button class="btn btn-secondary" id="ord-reports-btn" style="height:38px;border-radius:10px">${icon('eye', 15)} View Reports</button>
+        <button class="btn btn-primary" id="ord-create-btn" style="height:38px;border-radius:10px">${icon('plus', 15)} New Order</button>
       </div>
     </div>
 
-    <div class="tabs">
-      ${queues.map(q => `<button class="tab-btn ${orderUi.queue === q.id ? 'active' : ''}" data-oqueue="${q.id}">${esc(q.label)} <span class="tab-count">${queueCounts[q.id]}</span></button>`).join('')}
+    <div class="ox-kpi-grid mb-4">
+      ${kpiCards.map(c => `
+        <button type="button" class="ox-kpi-card ${orderUi.queue === c.id ? 'active' : ''}" data-oqueue="${c.id}">
+          <div class="ox-kpi-top">
+            <div class="ox-kpi-title">
+              <span class="ox-kpi-icon ${c.tone}">${icon(c.icon, 16)}</span>
+              <span class="ox-kpi-label">${esc(c.label)}</span>
+            </div>
+            <span class="ox-kpi-arrow">${icon('arrowUpRight', 15)}</span>
+          </div>
+          <div class="ox-kpi-bottom">
+            <span class="ox-kpi-value">${fmtNum(queueCounts[c.id])}</span>
+            <span class="ox-trend ${c.cls || 'flat'}">${esc(c.tag)}</span>
+          </div>
+        </button>`).join('')}
     </div>
 
     ${selectedOrders.length ? `
@@ -1179,7 +1213,7 @@ export async function renderOrders(root, { app, params = {} }) {
               const age = fmtRelativeAge(o.createdAt || o.createdAtMs);
               const codAmt = getCodCollectionAmount(o);
               return `
-              <tr>
+              <tr class="clickable-row" data-qp-row="${esc(o.id)}" style="cursor:pointer">
                 <td><input type="checkbox" data-osel="${esc(o.id)}" ${orderUi.selected.has(o.id) ? 'checked' : ''} aria-label="Select order ${esc(o.orderNumber || o.id)}" /></td>
                 <td>
                   <strong class="mono clickable-title" data-open-order="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
@@ -1341,7 +1375,59 @@ export async function renderOrders(root, { app, params = {} }) {
     app.toast('Orders exported to CSV.', 'success');
   };
 
+  root.querySelector('#ord-reports-btn')?.addEventListener('click', () => app.navigate('reports'));
   root.querySelector('#ord-create-btn').onclick = () => openCreateOrderModal(app, () => renderOrders(root, { app }));
+
+  root.querySelectorAll('[data-qp-row]').forEach(tr => {
+    tr.onclick = (e) => {
+      if (e.target.closest('input, button, a, .kebab-trigger, [data-open-order]')) return;
+      const o = allOrders.find(x => x.id === tr.dataset.qpRow);
+      if (!o) return;
+      const firstIt = (o.items || [])[0] || {};
+      const qty = (o.items || []).reduce((s, it) => s + Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0)), 0);
+      const canConfirm = (o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o);
+      app.openQuickPeek(tr, `
+        <div class="qp-head">
+          <strong>Order Details</strong>
+          <button type="button" class="icon-btn sm" id="qp-close" aria-label="Close quick view">×</button>
+        </div>
+        <div class="qp-item">
+          <span class="ox-thumb-round">${esc(String(firstIt.styleCode || o.orderNumber || 'XC').slice(-2).toUpperCase())}</span>
+          <div style="min-width:0;flex:1">
+            <div class="fw-600 text-sm truncate">${esc(firstIt.title || firstIt.productTitle || o.customerName || 'Order')}</div>
+            <div class="text-xs text-muted truncate">${esc(o.customerName || 'Customer')} · ${qty} unit(s)</div>
+            <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:13px">
+              <strong class="tabular">${esc(fmtMoney(o.total || 0))}</strong>
+              <span class="text-xs text-muted">${esc(o.paymentMethod || 'COD')}</span>
+            </div>
+          </div>
+        </div>
+        <div class="qp-meta">
+          <div>
+            <div class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</div>
+            <div class="text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</div>
+          </div>
+          <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentStatus || 'Pending')}</span>
+        </div>
+        <div class="qp-actions">
+          ${canConfirm ? `<button type="button" class="btn btn-sm btn-primary" id="qp-confirm">Confirm</button>` : ''}
+          <button type="button" class="btn btn-sm btn-secondary" id="qp-open">Full Details →</button>
+        </div>
+      `, (el) => {
+        el.querySelector('#qp-close').onclick = () => app.closeQuickPeek();
+        el.querySelector('#qp-open').onclick = () => { app.closeQuickPeek(); openOrderDrawer(o.id, app, () => renderOrders(root, { app })); };
+        el.querySelector('#qp-confirm')?.addEventListener('click', (ev) => app.withBtnLoading(ev.currentTarget, async () => {
+          try {
+            await confirmSingleOrder(o, app);
+            app.closeQuickPeek();
+            await app.refresh(['orders']);
+            app.toast('Order confirmed.', 'success');
+            renderOrders(root, { app });
+          } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+        }, '…'));
+      });
+    };
+  });
 
   root.querySelectorAll('[data-open-order]').forEach(el => {
     el.onclick = () => openOrderDrawer(el.dataset.openOrder, app, () => renderOrders(root, { app }));

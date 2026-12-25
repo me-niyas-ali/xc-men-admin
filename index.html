@@ -170,21 +170,32 @@
         <div class="topbar-left">
           <button type="button" id="mobile-menu-btn" class="icon-btn mobile-menu-btn" aria-label="Open navigation menu"></button>
           <div class="topbar-title-group">
-            <h1 id="page-title" class="page-title">Dashboard</h1>
-            <span id="page-subtitle" class="page-subtitle">Business overview &amp; storefront telemetry</span>
+            <div class="ox-crumb">
+              <span id="topbar-crumb-group" class="ox-crumb-group">Home</span>
+              <span class="ox-crumb-sep" aria-hidden="true">/</span>
+              <h1 id="page-title" class="page-title">Overview</h1>
+            </div>
+            <span id="page-subtitle" class="page-subtitle sr-only">Business overview &amp; storefront telemetry</span>
           </div>
         </div>
         <div class="topbar-right">
           <button type="button" id="quick-search-btn" class="quick-search-trigger" title="Quick jump (Ctrl+K)">
             <span class="qs-icon"></span>
-            <span class="qs-label">Jump or search…</span>
+            <span class="qs-label">Search anything…</span>
             <kbd>Ctrl K</kbd>
+          </button>
+          <button type="button" id="topbar-bell-btn" class="topbar-icon-btn" title="Action Center" aria-label="Open Action Center">
+            <span id="topbar-bell-icon"></span>
+            <span id="topbar-bell-dot" class="topbar-notif-dot hidden" aria-hidden="true"></span>
+          </button>
+          <button type="button" id="topbar-settings-btn" class="topbar-icon-btn hide-mobile" title="Store Settings" aria-label="Open Store Settings">
+            <span id="topbar-settings-icon"></span>
           </button>
           <span id="sync-status" class="sync-pill" title="Firestore connection status">
             <span class="sync-dot"></span>
             <span class="sync-text">Live</span>
           </span>
-          <button type="button" id="topbar-refresh-btn" class="icon-btn" title="Refresh active view" aria-label="Refresh data"></button>
+          <button type="button" id="topbar-refresh-btn" class="topbar-icon-btn" title="Refresh active view" aria-label="Refresh data"></button>
         </div>
       </header>
 
@@ -232,6 +243,9 @@
       <div id="drawer-footer" class="drawer-footer hidden"></div>
     </aside>
   </div>
+
+  <!-- Floating Order Quick-Peek Card -->
+  <div id="quick-peek" class="quick-peek hidden" role="dialog" aria-label="Order quick details"></div>
 
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
