@@ -10,7 +10,7 @@ import {
 import {
   esc, icon, fmtNum, fmtDate, fmtRelativeAge, toInputDate, badgeClassForStatus,
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
-  computeDateRange, downloadCsv, debounce, safeUrl, generateOrderId, sortSizes,
+  computeDateRange, downloadCsv, bindLiveSearch, safeUrl, generateOrderId, sortSizes,
   COURIER_OPTIONS, isLocalDelivery, RETURN_WINDOW_DAYS, getReturnWindowInfo, calcShippingFeeByState,
   DEFAULT_PAGE_SIZE, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
@@ -1285,8 +1285,7 @@ export async function renderOrders(root, { app, params = {} }) {
     orderUi.queue = b.dataset.oqueue; orderUi.page = 1; renderOrders(root, { app });
   });
 
-  const applyFilter = debounce(() => { orderUi.page = 1; renderOrders(root, { app }); }, 200);
-  root.querySelector('#ord-search').oninput = (e) => { orderUi.search = e.target.value; applyFilter(); };
+  bindLiveSearch(root, 'ord-search', { onSearch: (v) => { orderUi.search = v; orderUi.page = 1; return renderOrders(root, { app }); } });
   root.querySelector('#ord-pay').onchange = (e) => { orderUi.payment = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-from').onchange = (e) => { orderUi.dateFrom = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-to').onchange = (e) => { orderUi.dateTo = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
@@ -2905,7 +2904,7 @@ export async function renderShipments(root, { app }) {
   `;
 
   root.querySelectorAll('[data-shtab]').forEach(b => b.onclick = () => { shipUi.tab = b.dataset.shtab; shipUi.page = 1; renderShipments(root, { app }); });
-  root.querySelector('#sh-search').oninput = debounce((e) => { shipUi.search = e.target.value; shipUi.page = 1; renderShipments(root, { app }); }, 200);
+  bindLiveSearch(root, 'sh-search', { onSearch: (v) => { shipUi.search = v; shipUi.page = 1; return renderShipments(root, { app }); } });
   root.querySelector('#sh-courier-filter').onchange = (e) => { shipUi.courier = e.target.value; shipUi.page = 1; renderShipments(root, { app }); };
   bindPagination(root, 'sh', () => shipUi.page, (p) => { shipUi.page = p; }, () => renderShipments(root, { app }));
   root.querySelector('#sh-export-manifest').onclick = () => exportCourierManifestCsv(rows, app);
@@ -3051,7 +3050,7 @@ export async function renderReturns(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#ret-search').oninput = debounce((e) => { retUi.search = e.target.value; retUi.page = 1; renderReturns(root, { app }); }, 200);
+  bindLiveSearch(root, 'ret-search', { onSearch: (v) => { retUi.search = v; retUi.page = 1; return renderReturns(root, { app }); } });
   root.querySelector('#ret-status').onchange = (e) => { retUi.status = e.target.value; retUi.page = 1; renderReturns(root, { app }); };
   bindPagination(root, 'ret', () => retUi.page, (p) => { retUi.page = p; }, () => renderReturns(root, { app }));
   root.querySelector('#ret-export').onclick = () => {
@@ -3235,7 +3234,7 @@ export async function renderCustomers(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#cust-search').oninput = debounce((e) => { custSearch = e.target.value; custPage = 1; renderCustomers(root, { app }); }, 200);
+  bindLiveSearch(root, 'cust-search', { onSearch: (v) => { custSearch = v; custPage = 1; return renderCustomers(root, { app }); } });
   bindPagination(root, 'cust', () => custPage, (p) => { custPage = p; }, () => renderCustomers(root, { app }));
   root.querySelector('#cust-export').onclick = () => {
     downloadCsv('xcmen-customers', ['id', 'name', 'email', 'phone', 'orders', 'totalSpent', 'status'],

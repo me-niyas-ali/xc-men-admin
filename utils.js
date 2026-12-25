@@ -825,3 +825,65 @@ export function bindPagination(root, id, getPage, setPage, rerender) {
   });
 }
 
+// ---------- Search Focus Preservation & Live Search Binding ----------
+export function rerenderKeepingFocus(inputEl, fn) {
+  const saved = (inputEl && document.activeElement === inputEl && inputEl.id)
+    ? { id: inputEl.id, start: inputEl.selectionStart, end: inputEl.selectionEnd }
+    : null;
+  const restore = () => {
+    if (!saved) return;
+    const next = document.getElementById(saved.id);
+    if (!next) return;
+    next.focus();
+    try {
+      const len = next.value.length;
+      next.setSelectionRange(Math.min(saved.start ?? len, len), Math.min(saved.end ?? len, len));
+    } catch {}
+  };
+  const res = fn();
+  if (res && typeof res.finally === 'function') return res.finally(restore);
+  restore();
+  return res;
+}
+
+export function bindLiveSearch(root, inputId, { btnId = null, onSearch, delay = 200, onEnter = null } = {}) {
+  const inp = root.querySelector(`#${inputId}`);
+  if (!inp) return;
+  let timer = null;
+  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  const focusEnd = () => {
+    const el = document.getElementById(inputId);
+    if (!el) return;
+    el.focus();
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+  };
+
+  inp.addEventListener('input', (e) => {
+    const val = e.target.value;
+    cancel();
+    timer = setTimeout(() => {
+      if (!inp.isConnected) return;
+      rerenderKeepingFocus(inp, () => onSearch(val));
+    }, delay);
+  });
+
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      cancel();
+      if (onEnter) onEnter(inp.value);
+      else rerenderKeepingFocus(inp, () => onSearch(inp.value));
+    }
+  });
+
+  if (btnId) {
+    root.querySelector(`#${btnId}`)?.addEventListener('click', () => {
+      cancel();
+      const res = onSearch(inp.value);
+      if (res && typeof res.finally === 'function') res.finally(focusEnd);
+      else focusEnd();
+    });
+  }
+}
+
+

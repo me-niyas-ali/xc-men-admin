@@ -479,10 +479,21 @@ input:disabled, select:disabled, textarea:disabled { background: var(--bg-muted)
 }
 .toolbar .search-field { position: relative; flex: 1; min-width: 200px; max-width: 340px; }
 .toolbar .search-field input { height: 34px; padding-left: 32px; font-size: 13px; }
-.toolbar .search-field svg {
+.toolbar .search-field > svg {
   position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
   width: 14px; height: 14px; color: var(--ink-muted); pointer-events: none;
 }
+.toolbar .search-field.search-with-btn input { padding-left: 11px; padding-right: 40px; }
+.search-submit-btn {
+  position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px; border-radius: 6px; border: 0;
+  background: var(--ink); color: #fff;
+  display: inline-grid; place-items: center; cursor: pointer; padding: 0;
+  transition: background 0.14s;
+}
+.search-submit-btn:hover { background: var(--accent); }
+.search-submit-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.search-submit-btn svg { width: 14px; height: 14px; pointer-events: none; }
 .toolbar select, .toolbar input[type="date"] { height: 34px; width: auto; min-width: 130px; font-size: 12.5px; }
 
 .bulk-bar {
@@ -2913,6 +2924,8 @@ input[type="number"] {
     max-width: none;
   }
   .toolbar .search-field input { height: 38px; font-size: 14px; }
+  .toolbar .search-field.search-with-btn input { padding-right: 44px; }
+  .search-submit-btn { width: 32px; height: 32px; }
   .toolbar select,
   .toolbar input[type="date"] {
     flex: 1 1 calc(50% - 4px);

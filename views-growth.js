@@ -9,7 +9,7 @@ import {
 } from './firebase.js';
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
-  renderTemplate, whatsappLink, downloadCsv, debounce, safeUrl, computeDateRange,
+  renderTemplate, whatsappLink, downloadCsv, bindLiveSearch, safeUrl, computeDateRange,
   PRESET_POLICIES, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
 
@@ -1564,7 +1564,6 @@ export async function renderPolicies(root, { app }) {
 let repTab = 'sales';
 let repSearch = '';
 let repPage = 1;
-let repKeepFocus = false;
 export async function renderReports(root, { app }) {
   const { state, fmtMoney, getCostPrice } = app;
   const orders = state.cache.orders;
@@ -1580,7 +1579,7 @@ export async function renderReports(root, { app }) {
     </div>
     <div class="tabs">${tabs.map(([k, l]) => `<button class="tab-btn ${repTab === k ? 'active' : ''}" data-rtab="${k}">${l}</button>`).join('')}</div>
     <div id="rep-body"></div>`;
-  root.querySelectorAll('[data-rtab]').forEach(b => b.onclick = () => { repTab = b.dataset.rtab; repSearch = ''; repPage = 1; repKeepFocus = false; renderReports(root, { app }); });
+  root.querySelectorAll('[data-rtab]').forEach(b => b.onclick = () => { repTab = b.dataset.rtab; repSearch = ''; repPage = 1; renderReports(root, { app }); });
 
   const body = root.querySelector('#rep-body');
   let exportData = { name: 'report', headers: [], rows: [] };
@@ -1589,12 +1588,7 @@ export async function renderReports(root, { app }) {
     if (!inp) return;
     inp.placeholder = placeholder;
     inp.value = repSearch;
-    inp.oninput = debounce((e) => { repSearch = e.target.value; repPage = 1; repKeepFocus = true; renderReports(root, { app }); }, 200);
-    if (repKeepFocus) {
-      repKeepFocus = false;
-      inp.focus();
-      try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch {}
-    }
+    bindLiveSearch(body, 'rep-search', { onSearch: (v) => { repSearch = v; repPage = 1; return renderReports(root, { app }); } });
   };
 
   if (repTab === 'sales') {
@@ -1936,7 +1930,7 @@ export async function renderActivityLogs(root, { app }) {
       </div>
       ${renderPaginationBar('al', alPg, 'log entry(s)')}
     </div>`;
-  root.querySelector('#al-search').oninput = debounce((e) => { alSearch = e.target.value; alPage = 1; renderActivityLogs(root, { app }); }, 200);
+  bindLiveSearch(root, 'al-search', { onSearch: (v) => { alSearch = v; alPage = 1; return renderActivityLogs(root, { app }); } });
   bindPagination(root, 'al', () => alPage, (p) => { alPage = p; }, () => renderActivityLogs(root, { app }));
   app.bindKebabMenus(root, (key) => {
     const l = logs[Number(key.replace('al:', ''))];

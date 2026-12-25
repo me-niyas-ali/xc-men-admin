@@ -14,7 +14,7 @@ import {
   esc, icon, fmtNum, fmtDate, toInputDate, slugify, generateSku, isValidImageUrl,
   safeUrl, badgeClassForStatus, SIZE_SYSTEMS, sortSizes, sortSizeEntries, sizeRank,
   MENSWEAR_COLORS, renderCode128Svg, triggerPrintHtml, parseCsv, downloadCsv,
-  debounce, whatsappLink, DEFAULT_PAGE_SIZE, compareAlphaNum, paginate, renderPaginationBar, bindPagination
+  bindLiveSearch, whatsappLink, DEFAULT_PAGE_SIZE, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
 
 // ---------- Helpers ----------
@@ -372,7 +372,7 @@ export async function renderProducts(root, { app, params = {} }) {
           </div>
         </div>` : ''}
       <div class="toolbar">
-        <div class="search-field">${icon('search', 14)}<input id="p-search" type="search" placeholder="Title, style code, SKU, colour…" value="${esc(prodUi.search)}" /></div>
+        <div class="search-field search-with-btn"><input id="p-search" type="search" placeholder="Title, style code, SKU, colour…" value="${esc(prodUi.search)}" /><button type="button" id="p-search-btn" class="search-submit-btn" aria-label="Search products" title="Search">${icon('search', 14)}</button></div>
         <select id="p-cat"><option value="">All Categories</option>${[...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name)).map(c => `<option value="${esc(c.id)}" ${prodUi.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
         <select id="p-brand"><option value="">All Brands</option>${[...state.cache.brands].sort((a, b) => compareAlphaNum(a.name, b.name)).map(b => `<option value="${esc(b.id)}" ${prodUi.brand === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
         <select id="p-status">
@@ -476,7 +476,7 @@ export async function renderProducts(root, { app, params = {} }) {
     </div>
   `;
 
-  root.querySelector('#p-search').oninput = debounce((e) => { prodUi.search = e.target.value; prodUi.page = 1; renderProducts(root, { app }); }, 200);
+  bindLiveSearch(root, 'p-search', { btnId: 'p-search-btn', onSearch: (v) => { prodUi.search = v; prodUi.page = 1; return renderProducts(root, { app }); } });
   ['p-cat:cat', 'p-brand:brand', 'p-status:status', 'p-stock:stock', 'p-sort:sort'].forEach(pair => {
     const [id, key] = pair.split(':');
     root.querySelector(`#${id}`).onchange = (e) => { prodUi[key] = e.target.value; prodUi.page = 1; renderProducts(root, { app }); };
@@ -1113,19 +1113,18 @@ export async function renderSkus(root, { app }) {
     </div>
   `;
 
-  const searchInp = root.querySelector('#sku-search');
-  searchInp.oninput = debounce((e) => { skuSearch = e.target.value; skuPage = 1; renderSkus(root, { app }); }, 200);
   bindPagination(root, 'sku', () => skuPage, (p) => { skuPage = p; }, () => renderSkus(root, { app }));
-  searchInp.onkeydown = (e) => {
-    if (e.key === 'Enter') {
-      const term = searchInp.value.trim().toUpperCase();
+  bindLiveSearch(root, 'sku-search', {
+    onSearch: (v) => { skuSearch = v; skuPage = 1; return renderSkus(root, { app }); },
+    onEnter: (v) => {
+      const term = v.trim().toUpperCase();
       const match = allRows.find(r => r.sku.toUpperCase() === term || r.barcode.toUpperCase() === term);
       if (match) {
         app.toast(`Found: ${match.productTitle} (${match.colour} · ${match.size}) — Stock: ${match.qty}`, 'success', 4500);
         openProductSkuDrawer(match.productId);
       } else if (term) app.toast(`No SKU/barcode found for "${term}"`, 'warning');
     }
-  };
+  });
 
   root.querySelectorAll('[data-skurow]').forEach(tr => tr.onclick = (e) => {
     if (e.target.closest('.kebab-btn') || e.target.closest('.kebab-menu') || e.target.closest('button')) return;
@@ -1463,7 +1462,7 @@ export async function renderBrands(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#br-search').oninput = debounce((e) => { brandSearch = e.target.value; brandPage = 1; renderBrands(root, { app }); }, 200);
+  bindLiveSearch(root, 'br-search', { onSearch: (v) => { brandSearch = v; brandPage = 1; return renderBrands(root, { app }); } });
   bindPagination(root, 'br', () => brandPage, (p) => { brandPage = p; }, () => renderBrands(root, { app }));
 
   const openBrandModal = (b = null) => {
@@ -1762,7 +1761,7 @@ export async function renderInventory(root, { app }) {
   `;
 
   root.querySelectorAll('[data-itab]').forEach(b => b.onclick = () => { invTab = b.dataset.itab; invPage = 1; renderInventory(root, { app }); });
-  root.querySelector('#inv-search').oninput = debounce((e) => { invSearch = e.target.value; invPage = 1; renderInventory(root, { app }); }, 200);
+  bindLiveSearch(root, 'inv-search', { onSearch: (v) => { invSearch = v; invPage = 1; return renderInventory(root, { app }); } });
   bindPagination(root, 'inv', () => invPage, (p) => { invPage = p; }, () => renderInventory(root, { app }));
   root.querySelector('#inv-export').onclick = () => {
     downloadCsv('xcmen-inventory', ['styleCode', 'productTitle', 'sku', 'colour', 'category', 'size', 'qty', 'reorder', 'cost', 'stockValue'], rows);
@@ -1863,7 +1862,7 @@ export async function renderSuppliers(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#sup-search').oninput = debounce((e) => { supSearch = e.target.value; supPage = 1; renderSuppliers(root, { app }); }, 200);
+  bindLiveSearch(root, 'sup-search', { onSearch: (v) => { supSearch = v; supPage = 1; return renderSuppliers(root, { app }); } });
   bindPagination(root, 'sup', () => supPage, (p) => { supPage = p; }, () => renderSuppliers(root, { app }));
 
   const openSupModal = (s = null) => {
@@ -2033,7 +2032,7 @@ export async function renderPurchaseOrders(root, { app }) {
     </div>
   `;
 
-  root.querySelector('#po-search').oninput = debounce((e) => { poSearch = e.target.value; poPage = 1; renderPurchaseOrders(root, { app }); }, 200);
+  bindLiveSearch(root, 'po-search', { onSearch: (v) => { poSearch = v; poPage = 1; return renderPurchaseOrders(root, { app }); } });
   bindPagination(root, 'po', () => poPage, (p) => { poPage = p; }, () => renderPurchaseOrders(root, { app }));
   root.querySelector('#po-export').onclick = () => downloadCsv('xcmen-purchase-orders', ['poNumber', 'supplierName', 'orderDate', 'expectedDeliveryDate', 'totalCost', 'status'], pos);
 
