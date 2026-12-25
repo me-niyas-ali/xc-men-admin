@@ -394,7 +394,7 @@ export async function renderProducts(root, { app, params = {} }) {
           <option value="stock_asc" ${prodUi.sort === 'stock_asc' ? 'selected' : ''}>Stock Low–High</option>
         </select>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead>
             <tr>
@@ -430,6 +430,39 @@ export async function renderProducts(root, { app, params = {} }) {
             }).join('') : `<tr><td colspan="10"><div class="empty-state"><strong>No products yet</strong><p>Add your first XC MEN product or import a catalog CSV.</p></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${rows.length ? rows.map(p => {
+          const img = safeUrl((p.images || [])[0] || '');
+          const stock = totalStockOf(p);
+          const cost = getCostPrice(p.id);
+          return `
+          <div class="mobile-entity-card ${prodUi.selected.has(p.id) ? 'selected' : ''}">
+            <div class="mec-head">
+              <div class="mec-head-left">
+                <input type="checkbox" data-psel="${esc(p.id)}" ${prodUi.selected.has(p.id) ? 'checked' : ''} aria-label="Select ${esc(p.title)}" />
+                ${img ? `<img class="mec-thumb" src="${esc(img)}" alt="${esc(p.title)}" data-pview="${esc(p.id)}" style="cursor:pointer" />` : `<div class="mec-thumb-placeholder" data-pview="${esc(p.id)}" style="cursor:pointer">IMG</div>`}
+                <div class="mec-title-wrap">
+                  <div class="mec-badges" style="margin-bottom:2px">
+                    <span class="style-code-badge">${esc((p.styleCode || '—').toUpperCase())}</span>
+                  </div>
+                  <strong class="clamp-2 clickable-title text-sm" data-pview="${esc(p.id)}">${esc(p.title)}</strong>
+                  <span class="text-xs text-muted">${esc(p.categoryName || p.category || '—')} · ${esc(p.brandName || '—')}</span>
+                </div>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`prod:${p.id}`)}</div>
+            </div>
+            <div class="mec-meta-row">
+              <span><span class="swatch" style="background:${esc(p.colourHex || '#141619')}"></span>${esc(p.colour || 'Standard')}</span>
+              <span class="tabular fw-700">${esc(fmtMoney(p.price || 0))}${cost ? ` <span class="text-xs text-muted fw-500">(${esc(fmtMoney(cost))})</span>` : ''}</span>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${p.active !== false ? 'badge-success' : 'badge-danger'}">${p.active !== false ? 'Active' : 'Inactive'}</span>
+              <span class="badge ${stock <= 0 ? 'badge-danger' : (stock <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(stock)} in stock</span>
+              ${p.featured ? `<span class="badge badge-accent">Featured</span>` : ''}
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No products yet</strong><p>Add your first XC MEN product or import a catalog CSV.</p></div>`}
       </div>
       <div class="pagination">
         <span>Page ${prodUi.page} of ${totalPages} (${filtered.length} products)</span>
@@ -1023,7 +1056,7 @@ export async function renderSkus(root, { app }) {
     </div>
 
     <div class="panel">
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">SKUs</th><th class="num">Total Stock</th><th class="num">Price</th><th class="text-right" style="width:52px"></th></tr></thead>
           <tbody>
@@ -1045,6 +1078,30 @@ export async function renderSkus(root, { app }) {
               </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No matching products / SKUs</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${prodRows.length ? prodRows.map(pr => `
+          <div class="mobile-entity-card" data-skurow="${esc(pr.productId)}" style="cursor:pointer">
+            <div class="mec-head">
+              <div class="mec-head-left">
+                ${pr.image ? `<img class="mec-thumb" src="${esc(pr.image)}" alt="${esc(pr.title)}" />` : `<div class="mec-thumb-placeholder">IMG</div>`}
+                <div class="mec-title-wrap">
+                  <div class="mec-badges" style="margin-bottom:2px"><span class="style-code-badge">${esc(pr.styleCode)}</span></div>
+                  <strong class="clamp-2 text-sm">${esc(pr.title)}</strong>
+                  <span class="text-xs text-muted">${esc(pr.category)}</span>
+                </div>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`skup:${pr.productId}`)}</div>
+            </div>
+            <div class="mec-meta-row">
+              <span><span class="swatch" style="background:${esc(pr.colourHex)}"></span>${esc(pr.colour)}</span>
+              <strong class="tabular text-sm">${esc(fmtMoney(pr.price))}</strong>
+            </div>
+            <div class="mec-badges">
+              <span class="badge">${pr.skuCount} SKU(s)</span>
+              <span class="badge ${pr.totalUnits <= 0 ? 'badge-danger' : (pr.totalUnits <= 10 ? 'badge-warning' : 'badge-success')}">${fmtNum(pr.totalUnits)} units</span>
+            </div>
+          </div>`).join('') : `<div class="empty-state"><strong>No matching products / SKUs</strong></div>`}
       </div>
     </div>
   `;
@@ -1156,7 +1213,7 @@ export async function renderCategories(root, { app }) {
       </div>
     </div>
     <div class="panel">
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Order</th><th>Category</th><th>Slug</th><th class="num">Products (Act / Inact)</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -1173,6 +1230,29 @@ export async function renderCategories(root, { app }) {
             }).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No categories configured</strong><p>Click "Seed Initial 9 Categories" to populate menswear categories.</p></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${cats.length ? cats.map((c, idx) => {
+          const cnt = prodCount(c.id, c.name);
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-head-left">
+                ${c.imageUrl ? `<img class="mec-thumb" style="height:46px" src="${esc(safeUrl(c.imageUrl))}" alt="${esc(c.name)}" />` : `<div class="mec-thumb-placeholder" style="height:46px">CAT</div>`}
+                <div class="mec-title-wrap">
+                  <strong>${esc(c.name)}</strong>
+                  <span class="mono text-xs text-muted">#${idx + 1} · ${esc(c.slug || '')}</span>
+                </div>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`cat:${c.id}`)}</div>
+            </div>
+            ${c.description ? `<div class="text-xs text-muted clamp-2">${esc(c.description)}</div>` : ''}
+            <div class="mec-badges">
+              <span class="badge ${c.active !== false ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span>
+              <span class="badge">${cnt.total} product(s) (${cnt.active} act / ${cnt.inactive} inact)</span>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No categories configured</strong><p>Click "Seed Initial 9 Categories" to populate menswear categories.</p></div>`}
       </div>
     </div>
   `;
@@ -1322,7 +1402,7 @@ export async function renderBrands(root, { app }) {
       <div class="toolbar">
         <div class="search-field">${icon('search', 14)}<input id="br-search" type="search" placeholder="Search brand name or description…" value="${esc(brandSearch)}" /></div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Brand</th><th>Description</th><th class="num">Products</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -1338,6 +1418,28 @@ export async function renderBrands(root, { app }) {
             }).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No matching brands</strong><p>Add your house label or adjust your search.</p></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${brands.length ? brands.map(b => {
+          const cnt = state.cache.products.filter(p => p.brandId === b.id || p.brandName === b.name).length;
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-head-left">
+                ${b.logoUrl ? `<img class="mec-thumb" style="height:46px" src="${esc(safeUrl(b.logoUrl))}" alt="${esc(b.name)}" />` : `<div class="mec-thumb-placeholder" style="height:46px">BR</div>`}
+                <div class="mec-title-wrap">
+                  <strong>${esc(b.name)}</strong>
+                  ${b.description ? `<span class="text-xs text-muted clamp-2">${esc(b.description)}</span>` : '<span class="text-xs text-muted">No description</span>'}
+                </div>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`brand:${b.id}`)}</div>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${b.active !== false ? 'badge-success' : 'badge-danger'}">${b.active !== false ? 'Active' : 'Inactive'}</span>
+              <span class="badge">${cnt} product(s)</span>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No matching brands</strong><p>Add your house label or adjust your search.</p></div>`}
       </div>
     </div>
   `;
@@ -1480,7 +1582,7 @@ export async function renderInventory(root, { app }) {
 
     ${invTab === 'logs' ? `
       <div class="panel">
-        <div class="table-wrap">
+        <div class="table-wrap desktop-only-table">
           <table class="data-table">
             <thead><tr><th>Style Code</th><th>Timestamp</th><th>Type</th><th>Product / SKU</th><th>Size</th><th class="num">Prev</th><th class="num">Change</th><th class="num">New</th><th>Reason / Admin</th></tr></thead>
             <tbody>
@@ -1502,10 +1604,35 @@ export async function renderInventory(root, { app }) {
             </tbody>
           </table>
         </div>
+        <div class="mobile-card-list">
+          ${logs.length ? logs.map(l => {
+            const sc = (l.styleCode || prodById[l.productId]?.styleCode || '—').toUpperCase();
+            return `
+            <div class="mobile-entity-card">
+              <div class="mec-head">
+                <div class="mec-title-wrap">
+                  <div class="mec-badges" style="margin-bottom:2px">
+                    <span class="style-code-badge">${esc(sc)}</span>
+                    <span class="size-pill">${esc(l.size)}</span>
+                    <span class="badge ${l.change > 0 ? 'badge-success' : 'badge-warning'}">${esc(l.movementType)}</span>
+                  </div>
+                  <strong class="clamp-2 text-sm">${esc(l.productTitle)}</strong>
+                  <span class="mono text-xs text-muted">${esc(l.sku)}</span>
+                </div>
+                <strong class="tabular text-sm ${l.change > 0 ? 'text-success' : 'text-danger'}">${l.change > 0 ? '+' : ''}${l.change}</strong>
+              </div>
+              <div class="mec-meta-row text-xs text-muted">
+                <span>${l.previousStock} → <strong class="text-ink">${l.newStock}</strong></span>
+                <span>${esc(fmtDate(l.createdAtMs || l.timestamp, true))}</span>
+              </div>
+              <div class="text-xs text-muted">${esc(l.reason)}${l.adminEmail || l.adminName ? ` · ${esc(l.adminEmail || l.adminName)}` : ''}${l.relatedRef ? ` · Ref: ${esc(l.relatedRef)}` : ''}</div>
+            </div>`;
+          }).join('') : `<div class="empty-state"><strong>No stock movements recorded yet</strong></div>`}
+        </div>
       </div>
     ` : invTab === 'alerts' ? `
       <div class="panel">
-        <div class="table-wrap">
+        <div class="table-wrap desktop-only-table">
           <table class="data-table">
             <thead><tr><th>Style Code</th><th>Product</th><th>SKU</th><th>Colour</th><th>Size</th><th class="num">Stock</th><th class="num">Reorder</th><th class="num">Cost</th><th class="num">Value</th><th class="text-right" style="width:52px"></th></tr></thead>
             <tbody>
@@ -1525,10 +1652,34 @@ export async function renderInventory(root, { app }) {
             </tbody>
           </table>
         </div>
+        <div class="mobile-card-list">
+          ${alertRows.length ? alertRows.map(r => `
+            <div class="mobile-entity-card">
+              <div class="mec-head">
+                <div class="mec-title-wrap">
+                  <div class="mec-badges" style="margin-bottom:2px">
+                    <span class="style-code-badge">${esc(r.styleCode)}</span>
+                    <span class="size-pill ${r.qty <= 0 ? 'out' : 'low'}">${esc(r.size)}</span>
+                  </div>
+                  <strong class="clamp-2 clickable-title text-sm" data-iview="${esc(r.productId)}">${esc(r.productTitle)}</strong>
+                  <span class="mono text-xs text-muted">${esc(r.sku)}</span>
+                </div>
+                <div class="mec-head-right">${app.renderKebabTrigger(`inv:${r.productId}::${r.size}`)}</div>
+              </div>
+              <div class="mec-meta-row text-xs">
+                <span><span class="swatch" style="background:${esc(r.colourHex)}"></span>${esc(r.colour)}</span>
+                <span class="tabular">Val: <strong>${esc(fmtMoney(r.stockValue))}</strong></span>
+              </div>
+              <div class="mec-badges">
+                <span class="badge ${r.qty <= 0 ? 'badge-danger' : 'badge-warning'}">Stock: ${r.qty}</span>
+                <span class="badge">Reorder: ${r.reorder}</span>
+              </div>
+            </div>`).join('') : `<div class="empty-state"><strong>No low-stock alerts!</strong><p>All sizes are currently above their reorder levels.</p></div>`}
+        </div>
       </div>
     ` : `
       <div class="panel">
-        <div class="table-wrap">
+        <div class="table-wrap desktop-only-table">
           <table class="data-table">
             <thead><tr><th>Style Code</th><th>Product</th><th>Colour</th><th>Category</th><th class="num">Sizes</th><th class="num">Total Stock</th><th>Alerts</th><th class="num">Stock Value</th><th>Updated</th><th class="text-right" style="width:52px"></th></tr></thead>
             <tbody>
@@ -1552,6 +1703,30 @@ export async function renderInventory(root, { app }) {
                 </tr>`).join('') : `<tr><td colspan="10"><div class="empty-state"><strong>No inventory rows</strong></div></td></tr>`}
             </tbody>
           </table>
+        </div>
+        <div class="mobile-card-list">
+          ${prodSummaries.length ? prodSummaries.map(s => `
+            <div class="mobile-entity-card" data-invrow="${esc(s.productId)}" style="cursor:pointer">
+              <div class="mec-head">
+                <div class="mec-head-left">
+                  ${s.image ? `<img class="mec-thumb" src="${esc(s.image)}" alt="${esc(s.title)}" />` : `<div class="mec-thumb-placeholder">IMG</div>`}
+                  <div class="mec-title-wrap">
+                    <div class="mec-badges" style="margin-bottom:2px"><span class="style-code-badge">${esc(s.styleCode)}</span></div>
+                    <strong class="clamp-2 text-sm">${esc(s.title)}</strong>
+                    <span class="text-xs text-muted">${esc(s.category)} · ${s.sizeCount} size(s)</span>
+                  </div>
+                </div>
+                <div class="mec-head-right">${app.renderKebabTrigger(`invp:${s.productId}`)}</div>
+              </div>
+              <div class="mec-meta-row text-xs">
+                <span><span class="swatch" style="background:${esc(s.colourHex)}"></span>${esc(s.colour)}</span>
+                <strong class="tabular text-sm">${esc(fmtMoney(s.totalVal))}</strong>
+              </div>
+              <div class="mec-badges">
+                <span class="badge ${s.totalUnits <= 0 ? 'badge-danger' : (s.lowCnt > 0 ? 'badge-warning' : 'badge-success')}">${fmtNum(s.totalUnits)} units</span>
+                ${s.outCnt ? `<span class="badge badge-danger">${s.outCnt} out</span>` : s.lowCnt ? `<span class="badge badge-warning">${s.lowCnt} low</span>` : `<span class="badge badge-success">OK</span>`}
+              </div>
+            </div>`).join('') : `<div class="empty-state"><strong>No inventory rows</strong></div>`}
         </div>
       </div>
     `}
@@ -1608,7 +1783,7 @@ export async function renderSuppliers(root, { app }) {
       <div class="toolbar">
         <div class="search-field">${icon('search', 14)}<input id="sup-search" type="search" placeholder="Search supplier, contact, phone, email…" value="${esc(supSearch)}" /></div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Supplier</th><th>Contact Person</th><th>Phone / WhatsApp</th><th>Email</th><th>PO Count</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -1626,6 +1801,29 @@ export async function renderSuppliers(root, { app }) {
             }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No matching suppliers</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${list.length ? list.map(s => {
+          const pos = state.cache.purchaseOrders.filter(po => po.supplierId === s.id).length;
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong>${esc(s.name)}</strong>
+                <span class="text-xs text-muted">${esc(s.contactPerson || 'No contact person')}</span>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`sup:${s.id}`)}</div>
+            </div>
+            <div class="mec-meta-row text-xs text-muted">
+              <span>${esc(s.phone || s.whatsapp || 'No phone')}</span>
+              <span class="truncate">${esc(s.email || '')}</span>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${s.active !== false ? 'badge-success' : 'badge-danger'}">${s.active !== false ? 'Active' : 'Inactive'}</span>
+              <span class="badge">${pos} PO(s)</span>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No matching suppliers</strong></div>`}
       </div>
     </div>
   `;
@@ -1743,7 +1941,7 @@ export async function renderPurchaseOrders(root, { app }) {
       <div class="toolbar">
         <div class="search-field">${icon('search', 14)}<input id="po-search" type="search" placeholder="Search PO #, style code, supplier, status, product…" value="${esc(poSearch)}" /></div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>PO #</th><th>Supplier</th><th>Date</th><th>Expected</th><th class="num">Units</th><th class="num">Total</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -1763,6 +1961,33 @@ export async function renderPurchaseOrders(root, { app }) {
             }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No matching purchase orders</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${pos.length ? pos.map(po => {
+          const totalOrd = (po.items || []).reduce((s, i) => s + Number(i.orderedQty || 0), 0);
+          const totalRec = (po.items || []).reduce((s, i) => s + Number(i.receivedQty || 0), 0);
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong class="mono clickable-title" data-poview="${esc(po.id)}">${esc(po.poNumber || po.id.slice(0,8))}</strong>
+                <span class="text-xs text-muted">${esc(po.supplierName || '—')}</span>
+              </div>
+              <div class="mec-head-right">
+                <strong class="tabular text-sm">${esc(fmtMoney(po.totalCost || 0))}</strong>
+                ${app.renderKebabTrigger(`po:${po.id}`)}
+              </div>
+            </div>
+            <div class="mec-meta-row text-xs text-muted">
+              <span>Order: ${esc(fmtDate(po.orderDate || po.createdAt))}</span>
+              <span>ETA: ${esc(fmtDate(po.expectedDeliveryDate))}</span>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${badgeClassForStatus(po.status)}">${esc(po.status || 'Draft')}</span>
+              <span class="badge">${totalRec} / ${totalOrd} units received</span>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No matching purchase orders</strong></div>`}
       </div>
     </div>
   `;
@@ -2115,7 +2340,7 @@ export async function renderBulkIo(root, { app }) {
             ['purchase_orders', 'Purchase Orders', `${state.cache.purchaseOrders.length} docs`],
             ['returns', 'Returns & Exchanges', `${state.cache.returns.length} docs`]
           ].map(([k, lbl, cnt]) => `
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border:1px solid var(--border);border-radius:8px">
+            <div class="bulk-export-row">
               <div><strong>${esc(lbl)}</strong> <span class="text-xs text-muted">(${esc(cnt)})</span></div>
               <button class="btn btn-sm btn-secondary" data-exp="${k}">${icon('download', 13)} Export</button>
             </div>`).join('')}

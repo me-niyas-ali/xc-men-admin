@@ -26,7 +26,7 @@ export async function renderCoupons(root, { app }) {
       <button class="btn btn-primary" id="cp-add">${icon('plus', 15)} Create Coupon</button>
     </div>
     <div class="panel">
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Code</th><th>Discount</th><th>Min Order</th><th>Usage</th><th>Expiry</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -44,6 +44,29 @@ export async function renderCoupons(root, { app }) {
             }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>No coupons created</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${list.length ? list.map(c => {
+          const expired = c.expiryDate && new Date(c.expiryDate + 'T23:59:59') < new Date();
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong class="mono">${esc(c.code || c.id)}</strong>
+                <span class="text-xs text-muted">${c.discountType === 'percentage' ? `${c.discountValue}% off${c.maxDiscount ? ` (max ${esc(fmtMoney(c.maxDiscount))})` : ''}` : `${esc(fmtMoney(c.discountValue || 0))} off`}</span>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`cp:${c.id}`)}</div>
+            </div>
+            <div class="mec-meta-row text-xs text-muted">
+              <span>Min: ${esc(fmtMoney(c.minOrderValue || 0))}</span>
+              <span>Used: ${Number(c.usedCount || 0)} / ${Number(c.usageLimit || 0) === 0 ? '∞' : c.usageLimit}</span>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${c.active !== false && !expired ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span>
+              ${c.expiryDate ? `<span class="badge ${expired ? 'badge-danger' : ''}">${expired ? 'Expired · ' : 'Exp: '}${esc(fmtDate(c.expiryDate))}</span>` : `<span class="badge">No expiry</span>`}
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No coupons created</strong></div>`}
       </div>
     </div>
   `;
@@ -359,6 +382,7 @@ export async function renderHomepage(root, { app }) {
     };
   }
   const hp = structuredClone(state.cache.homepage);
+  const startMobilePreview = typeof window !== 'undefined' && window.innerWidth <= 640;
 
   root.innerHTML = `
     <div class="view-header">
@@ -378,14 +402,14 @@ export async function renderHomepage(root, { app }) {
         <div class="hp-preview-toolbar">
           <span class="text-xs text-muted">Syncs live as you edit</span>
           <div class="hp-vp-toggle" role="group" aria-label="Preview viewport">
-            <button type="button" class="hp-vp-btn active" data-hpvp="desktop">Desktop</button>
-            <button type="button" class="hp-vp-btn" data-hpvp="mobile">Mobile</button>
+            <button type="button" class="hp-vp-btn ${!startMobilePreview ? 'active' : ''}" data-hpvp="desktop">Desktop</button>
+            <button type="button" class="hp-vp-btn ${startMobilePreview ? 'active' : ''}" data-hpvp="mobile">Mobile</button>
           </div>
         </div>
       </div>
       <div class="panel-body">
         <div class="hp-preview-stage">
-          <div id="hp-live-preview" class="hp-preview-frame"></div>
+          <div id="hp-live-preview" class="hp-preview-frame ${startMobilePreview ? 'is-mobile' : ''}"></div>
         </div>
       </div>
     </div>
@@ -393,7 +417,7 @@ export async function renderHomepage(root, { app }) {
     <div class="panel mb-3">
       <div class="panel-header"><h3>Announcement Bar</h3><button class="btn btn-sm btn-secondary" id="hp-add-ann">${icon('plus', 13)} Message</button></div>
       <div class="panel-body">
-        <div class="field" style="max-width:220px"><label>Rotation Duration (seconds)</label><input id="hp-ann-dur" type="number" min="2" value="${hp.announcementDurationSec ?? 4}" /></div>
+        <div class="field hp-ann-dur-field"><label>Rotation Duration (seconds)</label><input id="hp-ann-dur" type="number" min="2" value="${hp.announcementDurationSec ?? 4}" /></div>
         <div id="hp-ann-list"></div>
       </div>
     </div>
@@ -454,7 +478,7 @@ export async function renderHomepage(root, { app }) {
 
   let heroSlideTimer = null;
   let heroSlideIdx = 0;
-  let previewViewport = 'desktop';
+  let previewViewport = startMobilePreview ? 'mobile' : 'desktop';
   const clearHeroTimer = () => { if (heroSlideTimer) { clearInterval(heroSlideTimer); heroSlideTimer = null; } };
 
   const catInitial = (name = '') => String(name || 'X').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
@@ -1023,16 +1047,16 @@ export async function renderShippingZones(root, { app }) {
     </div>
 
     <div class="panel mb-3">
-      <div class="panel-body" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <div class="panel-body pin-test-row">
         <strong class="text-sm">Test PIN Serviceability:</strong>
-        <input id="pin-test" type="text" maxlength="10" placeholder="Enter PIN code (e.g. 682001)" style="max-width:220px;height:34px" />
+        <input id="pin-test" type="text" maxlength="10" placeholder="Enter PIN code (e.g. 682001)" />
         <button class="btn btn-sm btn-secondary" id="pin-check-btn">Check</button>
         <span id="pin-result" class="text-sm"></span>
       </div>
     </div>
 
     <div class="panel">
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Zone Name</th><th>Supported PINs</th><th>Blocked PINs</th><th class="num">Fee</th><th class="num">Free Above</th><th>ETA</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -1048,6 +1072,27 @@ export async function renderShippingZones(root, { app }) {
             </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No shipping zones defined</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${zones.length ? zones.map(z => `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong>${esc(z.name)}</strong>
+                <span class="text-xs text-muted">ETA: ${esc(z.eta || '3–7 days')}</span>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`zn:${z.id}`)}</div>
+            </div>
+            <div class="mec-meta-row text-xs">
+              <span>Fee: <strong>${esc(fmtMoney(z.shippingFee || 0))}</strong></span>
+              <span>Free above: <strong>${esc(fmtMoney(z.freeThreshold || 0))}</strong></span>
+            </div>
+            <div class="text-xs text-muted mono truncate">PINs: ${esc((z.supportedPins || []).join(', ') || 'All')}</div>
+            ${(z.blockedPins || []).length ? `<div class="text-xs text-danger mono truncate">Blocked: ${esc(z.blockedPins.join(', '))}</div>` : ''}
+            <div class="mec-badges">
+              <span class="badge ${z.active !== false ? 'badge-success' : 'badge-danger'}">${z.active !== false ? 'Active' : 'Inactive'}</span>
+            </div>
+          </div>`).join('') : `<div class="empty-state"><strong>No shipping zones defined</strong></div>`}
       </div>
     </div>
   `;
@@ -1144,7 +1189,7 @@ export async function renderReviews(root, { app }) {
     <div class="tabs">
       ${['pending','approved','rejected'].map(st => `<button class="tab-btn ${revTab === st ? 'active' : ''}" data-rt="${st}">${st[0].toUpperCase() + st.slice(1)} <span class="tab-count">${state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === st).length}</span></button>`).join('')}
     </div>
-    <div class="panel"><div class="table-wrap"><table class="data-table">
+    <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Product</th><th>Customer</th><th>Rating</th><th>Review</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${rows.length ? rows.map(r => `<tr>
@@ -1155,7 +1200,23 @@ export async function renderReviews(root, { app }) {
           <td class="text-right">${app.renderKebabTrigger(`rv:${r.id}`)}</td>
         </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No ${revTab} reviews</strong></div></td></tr>`}
       </tbody>
-    </table></div></div>`;
+    </table></div>
+    <div class="mobile-card-list">
+      ${rows.length ? rows.map(r => `
+        <div class="mobile-entity-card">
+          <div class="mec-head">
+            <div class="mec-title-wrap">
+              <strong class="clamp-2 text-sm">${esc(r.productTitle || r.productId || '—')}</strong>
+              <span class="text-xs text-muted">${esc(r.customerName || 'Customer')}</span>
+            </div>
+            <div class="mec-head-right">
+              <span class="text-accent fw-700 text-xs">${'★'.repeat(Math.min(5, Math.max(1, Number(r.rating || 5))))}</span>
+              ${app.renderKebabTrigger(`rv:${r.id}`)}
+            </div>
+          </div>
+          <div class="text-sm">${esc(r.comment || r.text || '')}</div>
+        </div>`).join('') : `<div class="empty-state"><strong>No ${revTab} reviews</strong></div>`}
+    </div></div>`;
   root.querySelectorAll('[data-rt]').forEach(b => b.onclick = () => { revTab = b.dataset.rt; renderReviews(root, { app }); });
   app.bindKebabMenus(root, (key) => {
     const id = key.replace('rv:', '');
@@ -1180,7 +1241,7 @@ export async function renderNotifications(root, { app }) {
       <button class="btn btn-primary" id="nf-add">${icon('plus', 15)} Queue Notification</button>
     </div>
     <div class="alert alert-info text-xs"><strong>Delivery Transparency:</strong> Creating a record queues an in-app notification in Firestore. External Email, SMS, or WhatsApp dispatch requires a connected backend provider (Cloud Functions + Twilio/Resend/WhatsApp Business API). No delivery is claimed as sent without provider confirmation.</div>
-    <div class="panel"><div class="table-wrap"><table class="data-table">
+    <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Type</th><th>Recipient</th><th>Message</th><th>Delivery Status</th><th>Date</th></tr></thead>
       <tbody>
         ${list.length ? list.map(n => `<tr>
@@ -1191,7 +1252,21 @@ export async function renderNotifications(root, { app }) {
           <td class="text-xs text-muted">${esc(fmtDate(n.createdAt || n.createdAtMs, true))}</td>
         </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No notification records yet</strong></div></td></tr>`}
       </tbody>
-    </table></div></div>`;
+    </table></div>
+    <div class="mobile-card-list">
+      ${list.length ? list.map(n => `
+        <div class="mobile-entity-card">
+          <div class="mec-head">
+            <div class="mec-badges">
+              <span class="badge">${esc(n.type || 'order')}</span>
+              <span class="badge badge-warning">${esc(n.deliveryStatus || 'Queued (In-App)')}</span>
+            </div>
+            <span class="text-xs text-muted">${esc(fmtDate(n.createdAt || n.createdAtMs, true))}</span>
+          </div>
+          <div class="text-xs fw-600 truncate">${esc(n.recipient || n.userId || 'All')}</div>
+          <div class="text-sm">${esc(n.message || n.title || '')}</div>
+        </div>`).join('') : `<div class="empty-state"><strong>No notification records yet</strong></div>`}
+    </div></div>`;
   root.querySelector('#nf-add').onclick = () => {
     let draftCtl = null;
     app.openModal({
@@ -1239,7 +1314,7 @@ export async function renderSupport(root, { app }) {
       <div class="view-header-meta"><h2>Support Tickets &amp; Enquiries</h2><p>Manage customer enquiries with dynamic WhatsApp &amp; email quick actions.</p></div>
       <button class="btn btn-primary" id="tk-add">${icon('plus', 15)} Log Enquiry</button>
     </div>
-    <div class="panel"><div class="table-wrap"><table class="data-table">
+    <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Ticket</th><th>Customer</th><th>Category / Order</th><th>Message</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${list.length ? list.map(t => `<tr>
@@ -1251,7 +1326,25 @@ export async function renderSupport(root, { app }) {
           <td class="text-right">${app.renderKebabTrigger(`tk:${t.id}`)}</td>
         </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No support tickets open</strong></div></td></tr>`}
       </tbody>
-    </table></div></div>`;
+    </table></div>
+    <div class="mobile-card-list">
+      ${list.length ? list.map(t => `
+        <div class="mobile-entity-card">
+          <div class="mec-head">
+            <div class="mec-title-wrap">
+              <strong>${esc(t.customerName || 'Customer')}</strong>
+              <span class="text-xs text-muted">${esc(t.customerPhone || t.customerEmail || '')}</span>
+            </div>
+            <div class="mec-head-right">${app.renderKebabTrigger(`tk:${t.id}`)}</div>
+          </div>
+          <div class="text-sm clamp-2">${esc(t.message || '')}</div>
+          <div class="mec-badges">
+            <span class="badge ${badgeClassForStatus(t.status)}">${esc(t.status || 'Open')}</span>
+            <span class="badge">${esc(t.category || 'General')}</span>
+            ${t.orderRef ? `<span class="mono text-xs text-muted">#${esc(t.orderRef)}</span>` : ''}
+          </div>
+        </div>`).join('') : `<div class="empty-state"><strong>No support tickets open</strong></div>`}
+    </div></div>`;
   root.querySelector('#tk-add').onclick = () => {
     let draftCtl = null;
     app.openModal({
@@ -1625,7 +1718,7 @@ export async function renderAdminUsers(root, { app }) {
       <button class="btn btn-primary" id="adm-add">${icon('plus', 15)} Authorize Admin</button>
     </div>
     <div class="alert alert-neutral text-xs">Users cannot self-register as admins. First create their Firebase Auth user in Firebase Console, then authorize their UID here as <strong>Owner</strong> or <strong>Manager</strong>.</div>
-    <div class="panel"><div class="table-wrap"><table class="data-table">
+    <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
       <thead><tr><th>Admin</th><th>UID</th><th>Role</th><th>Permissions</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
       <tbody>
         ${admins.map(a => `<tr>
@@ -1637,7 +1730,25 @@ export async function renderAdminUsers(root, { app }) {
           <td class="text-right">${app.renderKebabTrigger(`adm:${a.id}`)}</td>
         </tr>`).join('')}
       </tbody>
-    </table></div></div>`;
+    </table></div>
+    <div class="mobile-card-list">
+      ${admins.map(a => `
+        <div class="mobile-entity-card">
+          <div class="mec-head">
+            <div class="mec-title-wrap">
+              <strong>${esc(a.displayName || 'Admin')}</strong>
+              <span class="text-xs text-muted truncate">${esc(a.email || '')}</span>
+            </div>
+            <div class="mec-head-right">${app.renderKebabTrigger(`adm:${a.id}`)}</div>
+          </div>
+          <div class="text-xs text-muted mono">UID: ${esc(a.id.slice(0, 16))}…</div>
+          <div class="mec-badges">
+            <span class="badge ${a.role === 'owner' ? 'badge-dark' : 'badge-info'}">${roleLabel(a.role)}</span>
+            <span class="badge ${a.active ? 'badge-success' : 'badge-danger'}">${a.active ? 'Active' : 'Inactive'}</span>
+            <span class="badge">${a.role === 'owner' || (a.permissions || []).includes('*') ? 'Full Access' : `${(a.permissions || []).length} perms`}</span>
+          </div>
+        </div>`).join('')}
+    </div></div>`;
 
   const openAdmModal = (a = null) => {
     const initRole = allowedRoles.includes(a?.role) ? a.role : 'manager';
@@ -1657,7 +1768,7 @@ export async function renderAdminUsers(root, { app }) {
           <div class="field"><label>Admin Role</label><select id="am-role"><option value="owner" ${initRole === 'owner' ? 'selected' : ''}>Owner (Full System Access)</option><option value="manager" ${initRole === 'manager' ? 'selected' : ''}>Manager</option></select></div>
         </div>
         <label class="form-label mb-2" style="display:block">Manager Permissions (Owner always has full access)</label>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px" class="mb-3">
+        <div class="perm-grid mb-3">
           ${ALL_PERMISSIONS.filter(p => p.key !== 'manage_admins').map(p => `<label class="checkbox-label text-xs"><input type="checkbox" data-aperm="${p.key}" ${initRole === 'owner' || selectedPerms.has('*') || selectedPerms.has(p.key) ? 'checked' : ''} ${initRole === 'owner' ? 'disabled' : ''} /><span>${esc(p.label)}</span></label>`).join('')}
         </div>
         <label class="switch"><input type="checkbox" id="am-act" ${a?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active Administrator</span></label>`,
@@ -1724,7 +1835,7 @@ export async function renderActivityLogs(root, { app }) {
     <div class="view-header"><div class="view-header-meta"><h2>Admin Activity Logs</h2><p>Append-only audit trail. Logs cannot be edited or deleted from client applications.</p></div></div>
     <div class="panel">
       <div class="toolbar"><div class="search-field">${icon('search', 14)}<input id="al-search" type="search" placeholder="Search action, admin, target…" value="${esc(alSearch)}" /></div></div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap desktop-only-table"><table class="data-table">
         <thead><tr><th>Time</th><th>Admin</th><th>Action</th><th>Target</th><th>Summary</th><th class="text-right" style="width:56px"></th></tr></thead>
         <tbody>
           ${logs.length ? logs.map((l, i) => `<tr>
@@ -1737,6 +1848,23 @@ export async function renderActivityLogs(root, { app }) {
           </tr>`).join('') : `<tr><td colspan="6"><div class="empty-state"><strong>No audit logs yet</strong></div></td></tr>`}
         </tbody>
       </table></div>
+      <div class="mobile-card-list">
+        ${logs.length ? logs.map((l, i) => `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <span class="badge mono" style="font-size:10.5px;width:fit-content">${esc(l.action)}</span>
+                <span class="text-xs text-muted">${esc(l.adminName || l.adminEmail || l.adminId)}${l.adminRole ? ` (${esc(l.adminRole)})` : ''}</span>
+              </div>
+              ${(l.previousValue || l.newValue) ? `<div class="mec-head-right">${app.renderKebabTrigger(`al:${i}`)}</div>` : ''}
+            </div>
+            <div class="text-sm">${esc(l.summary || '')}</div>
+            <div class="mec-meta-row text-xs text-muted">
+              <span class="mono truncate">${esc(l.targetType)}/${esc(String(l.targetId || '').slice(0, 14))}</span>
+              <span>${esc(fmtDate(l.createdAtMs || l.timestamp, true))}</span>
+            </div>
+          </div>`).join('') : `<div class="empty-state"><strong>No audit logs yet</strong></div>`}
+      </div>
     </div>`;
   root.querySelector('#al-search').oninput = debounce((e) => { alSearch = e.target.value; renderActivityLogs(root, { app }); }, 200);
   app.bindKebabMenus(root, (key) => {

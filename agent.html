@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>XC MEN — Test Data Agent</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141619'/%3E%3Crect x='2' y='2' width='60' height='60' rx='12' fill='none' stroke='%23b47b2b' stroke-width='2'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='24' fill='%23ffffff'%3EXC%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <style>
+    body { background: var(--bg-canvas); color: var(--ink); }
+    .agent-shell { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+    .agent-topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+      padding: 14px 18px; box-shadow: var(--shadow-xs);
+    }
+    .agent-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .agent-brand h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; line-height: 1.2; }
+    .agent-brand p { margin: 2px 0 0; font-size: 12px; color: var(--ink-muted); }
+    .agent-actions-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .agent-action-card {
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+      padding: 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+      box-shadow: var(--shadow-xs);
+    }
+    .agent-step-tag {
+      display: inline-flex; width: fit-content; font-family: var(--font-mono); font-size: 10.5px;
+      font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-hover);
+    }
+    .agent-action-card h2 { margin: 6px 0 4px; font-size: 16px; letter-spacing: -0.015em; }
+    .agent-action-card p { margin: 0; font-size: 12.5px; color: var(--ink-muted); line-height: 1.5; }
+    .agent-count-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .agent-stat {
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px 14px; display: grid; gap: 2px;
+    }
+    .agent-stat span { font-size: 11px; color: var(--ink-muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+    .agent-stat strong { font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+    .agent-preview-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .agent-prod-tile {
+      border: 1px solid var(--border); border-radius: 9px; overflow: hidden;
+      background: var(--bg-subtle); display: flex; flex-direction: column;
+    }
+    .agent-prod-tile img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; display: block; background: var(--bg-muted); }
+    .agent-prod-meta { padding: 8px 9px; display: grid; gap: 2px; font-size: 11.5px; }
+    .agent-prod-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .agent-prod-meta span { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+    .agent-log {
+      font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
+      background: #141619; color: #e2e6ec; border-radius: 10px; padding: 14px;
+      max-height: 280px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    .agent-log .ok { color: #7ee787; }
+    .agent-log .warn { color: #f2cc60; }
+    .agent-log .err { color: #ff7b72; }
+    .agent-log .dim { color: #8b949e; }
+    .agent-auth-card {
+      max-width: 420px; width: 100%; margin: 48px auto;
+      background: var(--bg-surface); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: 28px; box-shadow: var(--shadow-sm);
+    }
+    .btn.is-loading { position: relative; pointer-events: none; opacity: 0.78; }
+    .btn-spinner {
+      width: 14px; height: 14px; border-radius: 50%;
+      border: 2px solid currentColor; border-top-color: transparent;
+      display: inline-block; animation: agentSpin 0.65s linear infinite;
+    }
+    @keyframes agentSpin { to { transform: rotate(360deg); } }
+    @media (max-width: 900px) {
+      .agent-actions-grid { grid-template-columns: 1fr; }
+      .agent-count-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .agent-preview-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .agent-shell { padding: 12px 12px 36px; gap: 12px; }
+      .agent-topbar { padding: 12px; }
+      .agent-count-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .agent-count-grid .agent-stat:last-child { grid-column: 1 / -1; }
+      .agent-preview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .agent-auth-card { margin: 20px auto; padding: 22px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="agent-boot" class="boot-screen" role="status">
+    <div class="boot-mark">
+      <div class="brand-monogram">XC</div>
+      <div class="boot-spinner"></div>
+      <p class="boot-label">Connecting to us-fabi-store…</p>
+    </div>
+  </div>
+
+  <!-- Admin Sign-In Gate (Firestore rules require active admin) -->
+  <div id="agent-auth" class="hidden" style="padding:16px">
+    <div class="agent-auth-card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px">
+        <span class="brand-monogram sm">XC</span>
+        <div>
+          <strong style="letter-spacing:0.1em;font-size:14px">XC MEN</strong>
+          <div class="text-xs text-muted">Test Data Agent · us-fabi-store</div>
+        </div>
+      </div>
+      <h1 style="margin:0 0 6px;font-size:21px;letter-spacing:-0.02em">Admin Sign In</h1>
+      <p class="text-sm text-muted" style="margin:0 0 18px">Sign in with your authorized Owner/Manager account to seed test data into Firestore.</p>
+      <div id="agent-auth-err" class="alert alert-danger hidden" role="alert"></div>
+      <form id="agent-login-form" novalidate>
+        <div class="field">
+          <label for="ag-email">Admin Email</label>
+          <input id="ag-email" type="email" autocomplete="username" placeholder="owner@xcmen.in" required />
+        </div>
+        <div class="field">
+          <label for="ag-pass">Password</label>
+          <input id="ag-pass" type="password" autocomplete="current-password" placeholder="••••••••" required />
+        </div>
+        <button type="submit" id="ag-login-btn" class="btn btn-primary btn-block btn-lg">Sign In</button>
+      </form>
+      <div class="mt-3 text-center">
+        <a href="./index.html" class="link-btn">← Back to Admin Console</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Agent Console -->
+  <main id="agent-app" class="agent-shell hidden">
+    <header class="agent-topbar">
+      <div class="agent-brand">
+        <span class="brand-monogram sm">XC</span>
+        <div>
+          <h1>Test Data Agent</h1>
+          <p>Connected to live Firebase project <code>us-fabi-store</code> · <span id="ag-admin-info">—</span></p>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button type="button" id="ag-refresh-btn" class="btn btn-secondary btn-sm">Refresh Counts</button>
+        <a href="./index.html" class="btn btn-secondary btn-sm">Open Admin Console</a>
+        <button type="button" id="ag-signout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div class="alert alert-warning" style="margin:0">
+      <strong>Testing Utility:</strong> Clicking these buttons writes real sample documents to your shared Firestore database (<code>us-fabi-store</code>), visible immediately in both the Admin Console and Customer Storefront. Delete test entries when done.
+    </div>
+
+    <!-- Live Counts -->
+    <section class="agent-count-grid" aria-label="Live Firestore counts">
+      <div class="agent-stat"><span>Categories</span><strong id="cnt-cats">—</strong></div>
+      <div class="agent-stat"><span>Products</span><strong id="cnt-prods">—</strong></div>
+      <div class="agent-stat"><span>Suppliers</span><strong id="cnt-sups">—</strong></div>
+      <div class="agent-stat"><span>Purchase Orders</span><strong id="cnt-pos">—</strong></div>
+      <div class="agent-stat"><span>Orders</span><strong id="cnt-ords">—</strong></div>
+    </section>
+
+    <!-- 3 Action Cards -->
+    <section class="agent-actions-grid">
+      <div class="agent-action-card">
+        <div>
+          <span class="agent-step-tag">Action 01</span>
+          <h2>Add 10 Sample Products</h2>
+          <p>Creates 10 menswear products across 6 categories with verified <strong>Unsplash</strong> images, unique <code>{STYLECODE}{COLOR}{SIZE}</code> SKUs &amp; barcodes, XS→3XL ordered sizes, low-stock test size, and private cost prices.</p>
+        </div>
+        <button type="button" id="btn-seed-products" class="btn btn-primary btn-block">Add 10 Sample Products</button>
+      </div>
+
+      <div class="agent-action-card">
+        <div>
+          <span class="agent-step-tag">Action 02</span>
+          <h2>Add 10 Sample POs</h2>
+          <p>Uses existing products (creates 3 sample suppliers if none exist) and adds 10 <strong>Purchase Orders</strong> (Draft &amp; Ordered, <code>receivedQty: 0</code> so stock only changes when received in Admin).</p>
+        </div>
+        <button type="button" id="btn-seed-pos" class="btn btn-primary btn-block">Add 10 Sample POs</button>
+      </div>
+
+      <div class="agent-action-card">
+        <div>
+          <span class="agent-step-tag">Action 03</span>
+          <h2>Add 10 Sample Orders</h2>
+          <p>Picks <strong>existing Firestore products</strong> to generate 10 realistic orders (Kerala ₹99 / outside ₹199, COD &amp; UPI, Pending → Delivered → Cancelled) spread over 25 days to light up Dashboard charts.</p>
+        </div>
+        <button type="button" id="btn-seed-orders" class="btn btn-primary btn-block">Add 10 Sample Orders</button>
+      </div>
+    </section>
+
+    <!-- Activity Console -->
+    <section class="panel">
+      <div class="panel-header">
+        <h3>Execution Log</h3>
+        <button type="button" id="ag-clear-log" class="btn btn-sm btn-ghost">Clear Log</button>
+      </div>
+      <div class="panel-body">
+        <div id="ag-log" class="agent-log"><span class="dim">Ready. Sign in completed — choose any action above.</span></div>
+      </div>
+    </section>
+
+    <!-- Verified Unsplash Preview Grid -->
+    <section class="panel">
+      <div class="panel-header">
+        <h3>Sample Product Catalog Preview (Unsplash Photos)</h3>
+        <span class="text-xs text-muted">10 items · 6 menswear categories</span>
+      </div>
+      <div class="panel-body">
+        <div id="ag-preview-grid" class="agent-preview-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import {
+      auth, db, COLLECTIONS, INITIAL_CATEGORIES,
+      signInWithEmailAndPassword, fbSignOut, onAuthStateChanged,
+      setPersistence, browserLocalPersistence,
+      collection, doc, getDoc, getDocs, setDoc, addDoc,
+      serverTimestamp, Timestamp, friendlyFirebaseError, logActivity
+    } from './firebase.js';
+    import { esc, money, slugify, generateSku, generateOrderId, calcShippingFeeByState, toInputDate } from './utils.js';
+
+    // 10 verified Unsplash menswear product templates (all URLs checked HTTP 200 & visually inspected)
+    const SAMPLE_PRODUCTS = [
+      {
+        title: 'Essential Crew-Neck Cotton Tee',
+        styleCode: 'XCTEE01',
+        colour: 'White',
+        colourHex: '#FFFFFF',
+        categoryName: 'T-shirts',
+        price: 799,
+        costPrice: 320,
+        fabric: '100% Combed Cotton (200 GSM)',
+        fit: 'Regular',
+        featured: true,
+        tags: ['essential', 'cotton', 'summer', 'tee'],
+        description: 'Everyday breathable crew-neck tee cut from pre-shrunk combed cotton.',
+        images: [
+          'https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?auto=format&fit=crop&w=900&q=85',
+          'https://images.unsplash.com/photo-1586790170083-2f9ceadc732d?auto=format&fit=crop&w=900&q=85'
+        ],
+        stock: { S: 14, M: 22, L: 18, XL: 10, XXL: 4 }
+      },
+      {
+        title: 'Heavyweight Graphic Drop Tee',
+        styleCode: 'XCTEE02',
+        colour: 'Black',
+        colourHex: '#141619',
+        categoryName: 'T-shirts',
+        price: 999,
+        costPrice: 410,
+        fabric: 'Heavyweight Cotton Jersey (240 GSM)',
+        fit: 'Oversized',
+        featured: true,
+        tags: ['oversized', 'streetwear', 'black', 'tee'],
+        description: 'Relaxed drop-shoulder tee in dense matte-black cotton with crisp front typography.',
+        images: ['https://images.unsplash.com/photo-1583743814966-8936f5b7be1a?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 8, M: 16, L: 20, XL: 12, XXL: 3 }
+      },
+      {
+        title: 'Piqué Cotton Classic Polo',
+        styleCode: 'XCPOL01',
+        colour: 'Coral',
+        colourHex: '#E86A58',
+        categoryName: 'T-shirts',
+        price: 1299,
+        costPrice: 540,
+        fabric: 'Honeycomb Cotton Piqué',
+        fit: 'Slim',
+        featured: false,
+        tags: ['polo', 'smart-casual', 'cotton'],
+        description: 'Breathable piqué polo with structured collar and two-button placket.',
+        images: ['https://images.unsplash.com/photo-1586363104862-3a5e2ab60d99?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 10, M: 15, L: 12, XL: 8, XXL: 6 }
+      },
+      {
+        title: 'Micro-Dot Casual Button Shirt',
+        styleCode: 'XCSHT01',
+        colour: 'Indigo',
+        colourHex: '#2E4A6E',
+        categoryName: 'Shirts',
+        price: 1699,
+        costPrice: 720,
+        fabric: '100% Washed Cotton',
+        fit: 'Tailored',
+        featured: true,
+        tags: ['shirt', 'casual', 'indigo', 'weekend'],
+        description: 'Soft enzyme-washed indigo button-down detailed with subtle woven micro-dots.',
+        images: ['https://images.unsplash.com/photo-1596755094514-f87e34085b2c?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 6, M: 14, L: 16, XL: 10, XXL: 5 }
+      },
+      {
+        title: 'Crisp Formal Poplin Dress Shirt',
+        styleCode: 'XCSHT02',
+        colour: 'White',
+        colourHex: '#F8F8F8',
+        categoryName: 'Shirts',
+        price: 2199,
+        costPrice: 920,
+        fabric: 'Long-Staple Cotton Poplin',
+        fit: 'Slim',
+        featured: true,
+        tags: ['formal', 'office', 'white', 'shirt'],
+        description: 'Sharp spread-collar white dress shirt tailored for workwear and evening events.',
+        images: [
+          'https://images.unsplash.com/photo-1598033129183-c4f50c736f10?auto=format&fit=crop&w=900&q=85',
+          'https://images.unsplash.com/photo-1602810318383-e386cc2a3ccf?auto=format&fit=crop&w=900&q=85'
+        ],
+        stock: { S: 12, M: 20, L: 15, XL: 9, XXL: 4 }
+      },
+      {
+        title: 'Tapered Stretch Chino Trousers',
+        styleCode: 'XCPNT01',
+        colour: 'Khaki',
+        colourHex: '#B5A07D',
+        categoryName: 'Pants',
+        price: 1999,
+        costPrice: 850,
+        fabric: '98% Cotton Twill / 2% Elastane',
+        fit: 'Tapered',
+        featured: true,
+        tags: ['chinos', 'trousers', 'khaki', 'stretch'],
+        description: 'Clean-front stretch cotton chinos built for all-day movement from desk to dinner.',
+        images: ['https://images.unsplash.com/photo-1473966968600-fa801b869a1a?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 9, M: 17, L: 14, XL: 11, XXL: 6 }
+      },
+      {
+        title: 'Selvedge Slim-Fit Denim Jeans',
+        styleCode: 'XCJNS01',
+        colour: 'Dark Indigo',
+        colourHex: '#2B3A4D',
+        categoryName: 'Jeans',
+        price: 2499,
+        costPrice: 1080,
+        fabric: '12.5 oz Raw Stretch Denim',
+        fit: 'Slim',
+        featured: true,
+        tags: ['jeans', 'denim', 'indigo', 'selvedge'],
+        description: 'Five-pocket mid-rise slim denim with reinforced copper rivets and subtle stretch.',
+        images: ['https://images.unsplash.com/photo-1542272604-787c3835535d?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 7, M: 15, L: 18, XL: 8, XXL: 2 }
+      },
+      {
+        title: 'Brushed Fleece Pullover Hoodie',
+        styleCode: 'XCHOD01',
+        colour: 'Heather Grey',
+        colourHex: '#8C939A',
+        categoryName: 'Hoodies',
+        price: 2499,
+        costPrice: 1050,
+        fabric: 'Cotton-Poly Fleece (320 GSM)',
+        fit: 'Relaxed',
+        featured: true,
+        tags: ['hoodie', 'fleece', 'winter', 'grey'],
+        description: 'Heavyweight loopback fleece hoodie with double-lined hood and kangaroo pocket.',
+        images: ['https://images.unsplash.com/photo-1556821840-3a63f95609a7?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 5, M: 12, L: 14, XL: 9, XXL: 5 }
+      },
+      {
+        title: 'Minimal Relaxed Crew Sweatshirt',
+        styleCode: 'XCHOD02',
+        colour: 'Off White',
+        colourHex: '#F2F0EC',
+        categoryName: 'Hoodies',
+        price: 1999,
+        costPrice: 820,
+        fabric: '100% French Terry Cotton',
+        fit: 'Relaxed',
+        featured: false,
+        tags: ['sweatshirt', 'minimal', 'terry', 'off-white'],
+        description: 'Clean-line ribbed crewneck sweatshirt knitted from soft unbrushed French terry.',
+        images: ['https://images.unsplash.com/photo-1620799140408-edc6dcb6d633?auto=format&fit=crop&w=900&q=85'],
+        stock: { S: 10, M: 14, L: 11, XL: 6, XXL: 0 }
+      },
+      {
+        title: 'Zip-Front Lightweight Bomber Jacket',
+        styleCode: 'XCJKT01',
+        colour: 'Terracotta',
+        colourHex: '#B56B52',
+        categoryName: 'Jackets',
+        price: 2899,
+        costPrice: 1220,
+        fabric: 'Water-Repellent Nylon Shell',
+        fit: 'Regular',
+        featured: true,
+        tags: ['jacket', 'bomber', 'outerwear', 'layering'],
+        description: 'Transitional zip bomber finished with matte hardware, rib cuffs, and sleeve pocket.',
+        images: [
+          'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=900&q=85',
+          'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=900&q=85'
+        ],
+        stock: { S: 4, M: 10, L: 12, XL: 6, XXL: 3 }
+      }
+    ];
+
+    const SAMPLE_SUPPLIERS = [
+      { name: 'Tiruppur Knitworks Pvt Ltd', contactPerson: 'Karthik Raj', phone: '9842100112', whatsapp: '9842100112', email: 'orders@tiruppurknit.example', address: 'Avinashi Road, Tiruppur, Tamil Nadu', notes: 'Primary tees, polos & fleece vendor', active: true },
+      { name: 'Ernakulam Loom House', contactPerson: 'Suresh Nair', phone: '9847200334', whatsapp: '9847200334', email: 'supply@ekmlooms.example', address: 'MG Road, Kochi, Kerala', notes: 'Formal & casual cotton shirts', active: true },
+      { name: 'Surat Denim Mills', contactPerson: 'Rohan Patel', phone: '9825100556', whatsapp: '9825100556', email: 'sales@suratdenim.example', address: 'Ring Road Textile Market, Surat, Gujarat', notes: 'Chinos, denim jeans & outerwear', active: true }
+    ];
+
+    const SAMPLE_CUSTOMERS = [
+      { name: 'Arjun Menon', phone: '9847011223', email: 'arjun.m@example.com', line1: '18 Panampilly Nagar', city: 'Kochi', state: 'Kerala', pincode: '682036' },
+      { name: 'Rahul Krishnan', phone: '9895122334', email: 'rahul.k@example.com', line1: '42 Round East', city: 'Thrissur', state: 'Kerala', pincode: '680001' },
+      { name: 'Mohammed Fasal', phone: '9745233445', email: 'fasal@example.com', line1: '11 Mavoor Road', city: 'Kozhikode', state: 'Kerala', pincode: '673004' },
+      { name: 'Vishnu Prasad', phone: '9447344556', email: 'vishnu.p@example.com', line1: '9 Kowdiar Avenue', city: 'Thiruvananthapuram', state: 'Kerala', pincode: '695003' },
+      { name: 'Nikhil Verma', phone: '9845455667', email: 'nikhil.v@example.com', line1: '204 Indiranagar 100ft Rd', city: 'Bengaluru', state: 'Karnataka', pincode: '560038' },
+      { name: 'Siddharth Rao', phone: '9840566778', email: 'sid.rao@example.com', line1: '77 Nungambakkam High Rd', city: 'Chennai', state: 'Tamil Nadu', pincode: '600034' },
+      { name: 'Aakash Mehta', phone: '9820677889', email: 'aakash.m@example.com', line1: '302 Bandra West', city: 'Mumbai', state: 'Maharashtra', pincode: '400050' },
+      { name: 'Deepak Reddy', phone: '9849788990', email: 'deepak.r@example.com', line1: '15 Jubilee Hills', city: 'Hyderabad', state: 'Telangana', pincode: '500033' },
+      { name: 'Faisal Shameer', phone: '9633899001', email: 'faisal.s@example.com', line1: '6 Fort Road', city: 'Kannur', state: 'Kerala', pincode: '670001' },
+      { name: 'Kiran Joseph', phone: '9495900112', email: 'kiran.j@example.com', line1: '25 Kanjikuzhy', city: 'Kottayam', state: 'Kerala', pincode: '686004' }
+    ];
+
+    let adminProfile = null;
+    const $ = (id) => document.getElementById(id);
+
+    function appendLog(msg, tone = '') {
+      const box = $('ag-log');
+      const time = new Date().toLocaleTimeString('en-IN', { hour12: false });
+      const line = document.createElement('div');
+      if (tone) line.className = tone;
+      line.textContent = `[${time}] ${msg}`;
+      box.appendChild(line);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function withLoading(btn, label, fn) {
+      if (btn.disabled) return;
+      const orig = btn.innerHTML;
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+      btn.innerHTML = `<span class="btn-spinner"></span> ${esc(label)}`;
+      try {
+        await fn();
+      } catch (err) {
+        console.error(err);
+        appendLog(`ERROR: ${friendlyFirebaseError(err)}`, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+        btn.innerHTML = orig;
+      }
+    }
+
+    function renderPreviewGrid() {
+      $('ag-preview-grid').innerHTML = SAMPLE_PRODUCTS.map(p => `
+        <div class="agent-prod-tile">
+          <img src="${esc(p.images[0])}" alt="${esc(p.title)}" loading="lazy" />
+          <div class="agent-prod-meta">
+            <strong title="${esc(p.title)}">${esc(p.title)}</strong>
+            <span>${esc(p.categoryName)} · ${esc(money(p.price, '₹'))}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function refreshCounts() {
+      const [cats, prods, sups, pos, ords] = await Promise.all([
+        getDocs(collection(db, COLLECTIONS.categories)),
+        getDocs(collection(db, COLLECTIONS.products)),
+        getDocs(collection(db, COLLECTIONS.suppliers)),
+        getDocs(collection(db, COLLECTIONS.purchaseOrders)),
+        getDocs(collection(db, COLLECTIONS.orders))
+      ]);
+      $('cnt-cats').textContent = cats.size;
+      $('cnt-prods').textContent = prods.size;
+      $('cnt-sups').textContent = sups.size;
+      $('cnt-pos').textContent = pos.size;
+      $('cnt-ords').textContent = ords.size;
+      return { cats, prods, sups, pos, ords };
+    }
+
+    // ------------------------------------------------------------------
+    // 1. Seed 10 Sample Products (Unsplash images, unique SKUs, priv cost)
+    // ------------------------------------------------------------------
+    async function seedProducts() {
+      appendLog('Loading existing categories, brands, and SKUs…', 'dim');
+      const [catSnap, brandSnap, prodSnap] = await Promise.all([
+        getDocs(collection(db, COLLECTIONS.categories)),
+        getDocs(collection(db, COLLECTIONS.brands)),
+        getDocs(collection(db, COLLECTIONS.products))
+      ]);
+
+      const catMap = {};
+      catSnap.forEach(d => {
+        const data = d.data();
+        catMap[String(data.name || '').toLowerCase()] = { id: d.id, name: data.name };
+        catMap[String(data.slug || '').toLowerCase()] = { id: d.id, name: data.name };
+      });
+
+      // Ensure needed categories exist
+      for (const ic of INITIAL_CATEGORIES) {
+        if (!catMap[ic.name.toLowerCase()] && !catMap[ic.slug.toLowerCase()]) {
+          await setDoc(doc(db, COLLECTIONS.categories, ic.slug), {
+            ...ic, imageUrl: '', active: true,
+            createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+          });
+          catMap[ic.name.toLowerCase()] = { id: ic.slug, name: ic.name };
+          catMap[ic.slug.toLowerCase()] = { id: ic.slug, name: ic.name };
+          appendLog(`Created missing category: ${ic.name}`, 'warn');
+        }
+      }
+
+      // Ensure XC MEN brand exists
+      let brandId = 'xc-men', brandName = 'XC MEN';
+      let foundBrand = null;
+      brandSnap.forEach(d => {
+        const data = d.data();
+        if (String(data.name || '').toLowerCase() === 'xc men') foundBrand = { id: d.id, name: data.name };
+      });
+      if (foundBrand) {
+        brandId = foundBrand.id; brandName = foundBrand.name;
+      } else if (brandSnap.size > 0) {
+        const first = brandSnap.docs[0];
+        brandId = first.id; brandName = first.data().name || 'XC MEN';
+      } else {
+        await setDoc(doc(db, COLLECTIONS.brands, brandId), {
+          name: brandName, description: 'House menswear label.', logoUrl: '',
+          sortOrder: 1, active: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+        });
+        appendLog('Created default brand: XC MEN', 'warn');
+      }
+
+      // Track existing styleCodes & SKUs so repeated clicks never duplicate
+      const existingStyleCodes = new Set();
+      const existingSkus = new Set();
+      prodSnap.forEach(d => {
+        const data = d.data();
+        if (data.styleCode) existingStyleCodes.add(String(data.styleCode).toUpperCase());
+        Object.values(data.sizeSkus || {}).forEach(s => { if (s) existingSkus.add(String(s).toUpperCase()); });
+      });
+
+      const batchSuffix = existingStyleCodes.has(SAMPLE_PRODUCTS[0].styleCode)
+        ? Math.random().toString(36).slice(2, 4).toUpperCase()
+        : '';
+      if (batchSuffix) appendLog(`Existing sample style codes found — appending suffix "-${batchSuffix}" for unique SKUs.`, 'warn');
+
+      let created = 0;
+      for (const tpl of SAMPLE_PRODUCTS) {
+        const styleCode = batchSuffix ? `${tpl.styleCode}${batchSuffix}` : tpl.styleCode;
+        const cat = catMap[tpl.categoryName.toLowerCase()] || { id: slugify(tpl.categoryName), name: tpl.categoryName };
+        const cleanColour = tpl.colour.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+        const sizeStock = {}, sizeSkus = {}, sizeBarcodes = {}, reorderLevels = {};
+        for (const [sz, qty] of Object.entries(tpl.stock)) {
+          let sku = generateSku(styleCode, tpl.colour, sz).toUpperCase();
+          if (existingSkus.has(sku)) sku = `${sku}${Math.floor(10 + Math.random() * 89)}`;
+          existingSkus.add(sku);
+          sizeStock[sz] = qty;
+          sizeSkus[sz] = sku;
+          sizeBarcodes[sz] = sku;
+          reorderLevels[sz] = 5;
+        }
+        const totalStock = Object.values(sizeStock).reduce((s, n) => s + n, 0);
+        const prodRef = doc(collection(db, COLLECTIONS.products));
+        const nowMs = Date.now();
+
+        await setDoc(prodRef, {
+          title: tpl.title,
+          styleCode,
+          colour: tpl.colour,
+          colourHex: tpl.colourHex,
+          categoryId: cat.id,
+          categoryName: cat.name,
+          category: cat.name,
+          brandId,
+          brandName,
+          brand: brandName,
+          description: tpl.description,
+          images: tpl.images,
+          price: tpl.price,
+          sizeSystem: 'Alpha',
+          sizeStock,
+          sizeSkus,
+          sizeBarcodes,
+          reorderLevels,
+          skuPrefix: `${styleCode}${cleanColour}`,
+          totalStock,
+          inStock: totalStock > 0,
+          fabric: tpl.fabric,
+          fit: tpl.fit,
+          tags: tpl.tags,
+          slug: slugify(`${tpl.title} ${tpl.colour} ${styleCode}`),
+          seoTitle: `${tpl.title} – ${tpl.colour} | XC MEN`,
+          seoDescription: tpl.description,
+          active: true,
+          featured: tpl.featured,
+          isTestData: true,
+          createdAt: serverTimestamp(),
+          createdAtMs: nowMs,
+          updatedAt: serverTimestamp(),
+          updatedAtMs: nowMs
+        });
+
+        await setDoc(doc(db, COLLECTIONS.productPrivate, prodRef.id), {
+          costPrice: tpl.costPrice,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+
+        created++;
+        appendLog(`✓ Product ${created}/10: ${styleCode} — ${tpl.title} (${tpl.colour}, ${money(tpl.price, '₹')}, stock ${totalStock})`, 'ok');
+      }
+
+      await logActivity(adminProfile, 'TEST_SEED_PRODUCTS', 'product', 'batch', `Agent seeded ${created} sample products with Unsplash images.`);
+      await refreshCounts();
+      appendLog(`Done! Added ${created} sample products.`, 'ok');
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Seed 10 Sample Purchase Orders (Draft / Ordered, no silent stock)
+    // ------------------------------------------------------------------
+    async function seedPurchaseOrders() {
+      appendLog('Loading existing products, private costs & suppliers…', 'dim');
+      const [prodSnap, privSnap, supSnap] = await Promise.all([
+        getDocs(collection(db, COLLECTIONS.products)),
+        getDocs(collection(db, COLLECTIONS.productPrivate)),
+        getDocs(collection(db, COLLECTIONS.suppliers))
+      ]);
+
+      const costMap = {};
+      privSnap.forEach(d => { costMap[d.id] = Number(d.data().costPrice || 0); });
+
+      const products = [];
+      prodSnap.forEach(d => products.push({ id: d.id, ...d.data() }));
+      if (!products.length) {
+        appendLog('No products found in Firestore. Click "Add 10 Sample Products" first.', 'warn');
+        return;
+      }
+
+      let suppliers = [];
+      supSnap.forEach(d => suppliers.push({ id: d.id, ...d.data() }));
+      if (suppliers.length < 3) {
+        for (const s of SAMPLE_SUPPLIERS) {
+          if (suppliers.some(x => String(x.name || '').toLowerCase() === s.name.toLowerCase())) continue;
+          const ref = await addDoc(collection(db, COLLECTIONS.suppliers), {
+            ...s, createdAt: serverTimestamp(), createdAtMs: Date.now(), updatedAt: serverTimestamp()
+          });
+          suppliers.push({ id: ref.id, ...s });
+          appendLog(`Created sample supplier: ${s.name}`, 'warn');
+        }
+      }
+
+      const statuses = ['Draft', 'Ordered', 'Ordered', 'Ordered', 'Draft', 'Ordered', 'Ordered', 'Draft', 'Ordered', 'Ordered'];
+      let created = 0;
+
+      for (let i = 0; i < 10; i++) {
+        const sup = suppliers[i % suppliers.length];
+        const lineCount = 1 + (i % 3); // 1–3 items per PO
+        const items = [];
+        for (let j = 0; j < lineCount; j++) {
+          const p = products[(i * 2 + j) % products.length];
+          const sizes = Object.keys(p.sizeStock || {});
+          const size = sizes.length ? sizes[(i + j) % sizes.length] : 'M';
+          const unitCost = costMap[p.id] > 0 ? costMap[p.id] : Math.max(150, Math.round(Number(p.price || 999) * 0.45));
+          const orderedQty = 5 + ((i + j) % 4) * 5; // 5, 10, 15, or 20
+          items.push({
+            productId: p.id,
+            styleCode: String(p.styleCode || '').toUpperCase(),
+            productTitle: p.title || 'Item',
+            colour: p.colour || 'Standard',
+            size,
+            orderedQty,
+            receivedQty: 0,
+            unitCost
+          });
+        }
+
+        const totalCost = items.reduce((s, it) => s + it.orderedQty * it.unitCost, 0);
+        const orderDateObj = new Date(Date.now() - (12 - i) * 86400000);
+        const etaDateObj = new Date(orderDateObj.getTime() + (5 + (i % 6)) * 86400000);
+        const poNumber = `PO-${Date.now().toString().slice(-5)}${String(i + 1).padStart(2, '0')}`;
+        const status = statuses[i];
+
+        await addDoc(collection(db, COLLECTIONS.purchaseOrders), {
+          poNumber,
+          supplierId: sup.id,
+          supplierName: sup.name || 'Supplier',
+          orderDate: toInputDate(orderDateObj),
+          expectedDeliveryDate: toInputDate(etaDateObj),
+          status,
+          notes: `Test PO #${i + 1} created by agent.html (receive in Admin to update stock).`,
+          items,
+          totalCost,
+          isTestData: true,
+          createdAt: Timestamp.fromMillis(orderDateObj.getTime()),
+          createdAtMs: orderDateObj.getTime(),
+          updatedAt: serverTimestamp()
+        });
+
+        created++;
+        appendLog(`✓ PO ${created}/10: ${poNumber} · ${sup.name} · ${status} · ${items.length} line(s) · ${money(totalCost, '₹')}`, 'ok');
+      }
+
+      await logActivity(adminProfile, 'TEST_SEED_POS', 'purchase_order', 'batch', `Agent seeded ${created} sample purchase orders.`);
+      await refreshCounts();
+      appendLog(`Done! Added ${created} sample POs (inventory unchanged until received).`, 'ok');
+    }
+
+    // ------------------------------------------------------------------
+    // 3. Seed 10 Sample Orders Using Existing Products
+    // ------------------------------------------------------------------
+    async function seedOrders() {
+      appendLog('Loading existing products & private costs for sample orders…', 'dim');
+      const [prodSnap, privSnap, storeSnap] = await Promise.all([
+        getDocs(collection(db, COLLECTIONS.products)),
+        getDocs(collection(db, COLLECTIONS.productPrivate)),
+        getDoc(doc(db, COLLECTIONS.settings, 'store'))
+      ]);
+
+      const storeCfg = storeSnap.exists() ? storeSnap.data() : {};
+      const costMap = {};
+      privSnap.forEach(d => { costMap[d.id] = Number(d.data().costPrice || 0); });
+
+      const products = [];
+      prodSnap.forEach(d => products.push({ id: d.id, ...d.data() }));
+      if (!products.length) {
+        appendLog('No existing products found in Firestore. Click "Add 10 Sample Products" first.', 'warn');
+        return;
+      }
+
+      // Varied scenarios to populate every Dashboard chart, funnel stage, payment queue & 7-day return check
+      const scenarios = [
+        { status: 'Pending', pay: 'UPI', payStatus: 'Awaiting Verification', verified: false, daysAgo: 0, disc: 0 },
+        { status: 'Pending', pay: 'COD', payStatus: 'Pending', verified: false, daysAgo: 1, disc: 0 },
+        { status: 'Confirmed', pay: 'UPI', payStatus: 'Verified', verified: true, daysAgo: 2, disc: 100 },
+        { status: 'Confirmed', pay: 'COD', payStatus: 'Pending', verified: false, daysAgo: 3, disc: 0 },
+        { status: 'Shipped', pay: 'UPI', payStatus: 'Verified', verified: true, daysAgo: 5, disc: 150, courier: 'Delhivery' },
+        { status: 'Shipped', pay: 'COD', payStatus: 'Pending', verified: false, daysAgo: 7, disc: 0, courier: 'DTDC' },
+        { status: 'Delivered', pay: 'UPI', payStatus: 'Verified', verified: true, daysAgo: 9, disc: 200, courier: 'Delhivery', deliveredDaysAgo: 3 },
+        { status: 'Delivered', pay: 'COD', payStatus: 'Paid', verified: true, daysAgo: 14, disc: 0, courier: 'Local Delivery', deliveredDaysAgo: 10 },
+        { status: 'Delivered', pay: 'UPI', payStatus: 'Verified', verified: true, daysAgo: 20, disc: 0, courier: 'India Post', deliveredDaysAgo: 15 },
+        { status: 'Cancelled', pay: 'COD', payStatus: 'Pending', verified: false, daysAgo: 12, disc: 0 }
+      ];
+
+      let created = 0;
+      for (let i = 0; i < 10; i++) {
+        const cust = SAMPLE_CUSTOMERS[i % SAMPLE_CUSTOMERS.length];
+        const sc = scenarios[i];
+        const itemCount = (i % 3 === 0) ? 2 : 1;
+        const items = [];
+
+        for (let j = 0; j < itemCount; j++) {
+          const p = products[(i + j * 3) % products.length];
+          const sizes = Object.keys(p.sizeStock || {});
+          const size = sizes.length ? sizes[(i + j) % sizes.length] : 'M';
+          const qty = (j === 0 && i % 4 === 0) ? 2 : 1;
+          const unitPrice = Math.max(0, Number(p.price || 999));
+          items.push({
+            productId: p.id,
+            styleCode: String(p.styleCode || '').toUpperCase(),
+            title: p.title || 'Item',
+            productTitle: p.title || 'Item',
+            colour: p.colour || 'Standard',
+            category: p.categoryName || p.category || '',
+            size,
+            sku: p.sizeSkus?.[size] || generateSku(p.styleCode || 'XC', p.colour || 'STD', size),
+            quantity: qty,
+            cancelledQty: 0,
+            unitPrice,
+            price: unitPrice,
+            costPrice: costMap[p.id] || 0
+          });
+        }
+
+        const subtotal = items.reduce((s, it) => s + it.unitPrice * it.quantity, 0);
+        const discount = Math.min(sc.disc, Math.floor(subtotal * 0.2));
+        const shippingFee = calcShippingFeeByState(cust.state, storeCfg);
+        const total = Math.max(0, subtotal - discount + shippingFee);
+        const orderNumber = `${generateOrderId()}${i}`;
+        const createdMs = Date.now() - sc.daysAgo * 86400000 - (i * 19 * 60000);
+        const createdIso = new Date(createdMs).toISOString();
+        const utr = sc.pay === 'UPI' ? `UTR${String(createdMs).slice(-9)}${i}` : '';
+
+        const statusHistory = [{ status: 'Pending', at: createdIso, by: adminProfile.email, note: `Test order created by agent.html (${sc.pay})` }];
+        if (['Confirmed', 'Shipped', 'Delivered'].includes(sc.status)) {
+          statusHistory.push({ status: 'Confirmed', at: new Date(createdMs + 3600000).toISOString(), by: adminProfile.email, note: 'Order confirmed' });
+        }
+        if (['Shipped', 'Delivered'].includes(sc.status)) {
+          statusHistory.push({ status: 'Shipped', at: new Date(createdMs + 86400000).toISOString(), by: adminProfile.email, note: `Dispatched via ${sc.courier}` });
+        }
+        if (sc.status === 'Delivered') {
+          statusHistory.push({ status: 'Delivered', at: new Date(Date.now() - sc.deliveredDaysAgo * 86400000).toISOString(), by: adminProfile.email, note: 'Delivered to customer' });
+        }
+        if (sc.status === 'Cancelled') {
+          statusHistory.push({ status: 'Cancelled', at: new Date(createdMs + 7200000).toISOString(), by: adminProfile.email, note: 'Customer requested cancellation (test)' });
+        }
+
+        const payload = {
+          orderNumber,
+          userId: adminProfile.uid,
+          customerName: cust.name,
+          customerPhone: cust.phone,
+          customerEmail: cust.email,
+          shippingAddress: {
+            name: cust.name,
+            phone: cust.phone,
+            line1: cust.line1,
+            city: cust.city,
+            state: cust.state,
+            pincode: cust.pincode
+          },
+          items,
+          subtotal,
+          discount,
+          couponCode: discount > 0 ? 'TESTSAVE' : '',
+          shippingFee,
+          total,
+          originalTotal: total,
+          refundedAmount: 0,
+          paymentMethod: sc.pay,
+          paymentStatus: sc.payStatus,
+          paymentVerified: sc.verified,
+          utr,
+          status: sc.status,
+          stockRestored: false,
+          stockDeducted: false,
+          isManualOrder: true,
+          isTestData: true,
+          adminNotes: 'Seeded by agent.html for testing (stock not deducted).',
+          createdBy: adminProfile.email,
+          statusHistory,
+          createdAt: Timestamp.fromMillis(createdMs),
+          createdAtMs: createdMs,
+          updatedAt: serverTimestamp()
+        };
+
+        if (sc.courier) {
+          const isLocal = sc.courier === 'Local Delivery';
+          payload.shipment = {
+            courier: sc.courier,
+            trackingNumber: isLocal ? '' : `AWB${String(createdMs).slice(-8)}${i}`,
+            trackingUrl: isLocal ? '' : 'https://www.delhivery.com/tracking',
+            riderNote: isLocal ? 'Rider: Ajith · Test drop' : '',
+            codAmount: sc.pay === 'COD' && !sc.verified ? total : 0,
+            status: sc.status === 'Delivered' ? 'Delivered' : 'Shipped',
+            attempts: 0,
+            shippingDate: toInputDate(new Date(createdMs + 86400000)),
+            expectedDeliveryDate: toInputDate(new Date(createdMs + 5 * 86400000)),
+            events: [{ status: sc.status === 'Delivered' ? 'Delivered' : 'Shipped', at: createdIso, by: adminProfile.email, note: `Test shipment (${sc.courier})` }],
+            updatedAt: createdIso
+          };
+        }
+
+        if (sc.status === 'Delivered' && sc.deliveredDaysAgo !== undefined) {
+          payload.deliveredAt = Timestamp.fromMillis(Date.now() - sc.deliveredDaysAgo * 86400000);
+        }
+
+        await addDoc(collection(db, COLLECTIONS.orders), payload);
+        created++;
+        appendLog(`✓ Order ${created}/10: #${orderNumber} · ${cust.name} (${cust.state}) · ${sc.pay}/${sc.payStatus} · ${sc.status} · ${money(total, '₹')}`, 'ok');
+      }
+
+      await logActivity(adminProfile, 'TEST_SEED_ORDERS', 'order', 'batch', `Agent seeded ${created} sample orders using existing products.`);
+      await refreshCounts();
+      appendLog(`Done! Added ${created} sample orders.`, 'ok');
+    }
+
+    // ------------------------------------------------------------------
+    // Auth & Boot Wiring
+    // ------------------------------------------------------------------
+    renderPreviewGrid();
+
+    $('agent-login-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const errBox = $('agent-auth-err');
+      errBox.classList.add('hidden');
+      const email = $('ag-email').value.trim();
+      const pass = $('ag-pass').value;
+      if (!email || !pass) {
+        errBox.textContent = 'Enter both email and password.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      await withLoading($('ag-login-btn'), 'Signing in…', async () => {
+        try {
+          await setPersistence(auth, browserLocalPersistence);
+          await signInWithEmailAndPassword(auth, email, pass);
+        } catch (err) {
+          errBox.textContent = friendlyFirebaseError(err);
+          errBox.classList.remove('hidden');
+        }
+      });
+    };
+
+    $('ag-signout-btn').onclick = () => fbSignOut(auth);
+    $('ag-clear-log').onclick = () => { $('ag-log').innerHTML = '<span class="dim">Log cleared.</span>'; };
+    $('ag-refresh-btn').onclick = (e) => withLoading(e.currentTarget, 'Refreshing…', async () => {
+      await refreshCounts();
+      appendLog('Counts refreshed from Firestore.', 'dim');
+    });
+    $('btn-seed-products').onclick = (e) => withLoading(e.currentTarget, 'Adding 10 Products…', seedProducts);
+    $('btn-seed-pos').onclick = (e) => withLoading(e.currentTarget, 'Adding 10 POs…', seedPurchaseOrders);
+    $('btn-seed-orders').onclick = (e) => withLoading(e.currentTarget, 'Adding 10 Orders…', seedOrders);
+
+    onAuthStateChanged(auth, async (user) => {
+      $('agent-boot').classList.add('hidden');
+      if (!user) {
+        adminProfile = null;
+        $('agent-app').classList.add('hidden');
+        $('agent-auth').classList.remove('hidden');
+        return;
+      }
+      try {
+        const snap = await getDoc(doc(db, COLLECTIONS.adminUsers, user.uid));
+        if (!snap.exists() || snap.data().active === false) {
+          await fbSignOut(auth);
+          $('agent-auth-err').textContent = `Account ${user.email} is not an active admin in admin_users.`;
+          $('agent-auth-err').classList.remove('hidden');
+          $('agent-app').classList.add('hidden');
+          $('agent-auth').classList.remove('hidden');
+          return;
+        }
+        adminProfile = { uid: user.uid, email: user.email || '', ...snap.data() };
+        $('ag-admin-info').textContent = `${adminProfile.email} (${adminProfile.role || 'admin'})`;
+        $('agent-auth').classList.add('hidden');
+        $('agent-app').classList.remove('hidden');
+        await refreshCounts();
+        appendLog(`Signed in as ${adminProfile.email} (${adminProfile.role || 'admin'}). Counts loaded.`, 'ok');
+      } catch (err) {
+        $('agent-auth-err').textContent = friendlyFirebaseError(err);
+        $('agent-auth-err').classList.remove('hidden');
+        $('agent-app').classList.add('hidden');
+        $('agent-auth').classList.remove('hidden');
+      }
+    });
+  </script>
+</body>
+</html>

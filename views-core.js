@@ -47,12 +47,12 @@ function renderHeroSparkline(points) {
   const min = Math.min(0, ...vals);
   const span = Math.max(1, max - min);
   const coords = vals.map((v, i) => {
-    const x = (i / (vals.length - 1)) * 280;
+    const x = 2 + (i / (vals.length - 1)) * 272;
     const y = 48 - ((v - min) / span) * 40;
     return [x, y];
   });
   const line = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  const area = `${line} L280,54 L0,54 Z`;
+  const area = `${line} L274,54 L2,54 Z`;
   const last = coords[coords.length - 1];
   return `<svg viewBox="0 0 280 54" width="100%" height="54" preserveAspectRatio="none">
     <defs>
@@ -232,20 +232,24 @@ export async function renderDashboard(root, { app }) {
           <div class="dash-seg" role="tablist" aria-label="Date range">
             ${quickPresets.map(([val, lbl]) => `<button type="button" class="dash-seg-btn ${dashState.preset === val ? 'active' : ''}" data-dp="${val}">${lbl}</button>`).join('')}
           </div>
-          <select id="dash-preset" style="width:auto;height:34px;font-size:12px">
-            <option value="">More ranges…</option>
-            ${extraPresets.map(([val, lbl]) => `<option value="${val}" ${dashState.preset === val ? 'selected' : ''}>${lbl}</option>`).join('')}
-          </select>
-          <button type="button" class="btn btn-primary btn-sm" id="dash-new-order">${icon('plus', 14)} Create Order</button>
+          <div class="dash-actions-row">
+            <select id="dash-preset" class="dash-preset-select" aria-label="More date ranges">
+              <option value="">More ranges…</option>
+              ${extraPresets.map(([val, lbl]) => `<option value="${val}" ${dashState.preset === val ? 'selected' : ''}>${lbl}</option>`).join('')}
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="dash-new-order">${icon('plus', 14)} Create Order</button>
+          </div>
         </div>
       </div>
 
       ${dashState.preset === 'custom' ? `
         <div class="dash-custom-bar">
-          <span class="text-xs fw-600 text-muted">Custom Range:</span>
-          <input type="date" id="dash-start" value="${esc(dashState.customStart)}" style="width:150px;height:34px"/>
-          <span class="text-xs text-muted">to</span>
-          <input type="date" id="dash-end" value="${esc(dashState.customEnd)}" style="width:150px;height:34px"/>
+          <span class="text-xs fw-600 text-muted">Custom Range</span>
+          <div class="dash-custom-dates">
+            <input type="date" id="dash-start" value="${esc(dashState.customStart)}" aria-label="Start date"/>
+            <span class="text-xs text-muted dash-date-sep">to</span>
+            <input type="date" id="dash-end" value="${esc(dashState.customEnd)}" aria-label="End date"/>
+          </div>
           <button type="button" id="dash-apply-custom" class="btn btn-primary btn-sm">Apply</button>
         </div>` : ''}
 
@@ -392,7 +396,7 @@ export async function renderDashboard(root, { app }) {
             <h3>Recent Orders</h3>
             <button type="button" class="btn btn-sm btn-ghost" data-jump="orders">View All →</button>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap dash-recent-desktop">
             <table class="data-table compact">
               <thead><tr><th>Order</th><th>Customer</th><th>Payment</th><th>Status</th><th class="num">Total</th></tr></thead>
               <tbody>
@@ -406,6 +410,23 @@ export async function renderDashboard(root, { app }) {
                   </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No orders yet</strong><p>New storefront orders will appear here live.</p></div></td></tr>`}
               </tbody>
             </table>
+          </div>
+          <div class="dash-recent-mobile">
+            ${recentOrders.length ? recentOrders.map(o => `
+              <button type="button" class="dash-recent-card" data-dord="${esc(o.id)}">
+                <div class="dash-rc-top">
+                  <strong class="mono">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <strong class="tabular">${esc(fmtMoney(o.total || 0))}</strong>
+                </div>
+                <div class="dash-rc-mid">
+                  <span class="fw-600 truncate">${esc(o.customerName || o.shippingAddress?.name || 'Customer')}</span>
+                  <span class="text-xs text-muted">${esc(fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs))}</span>
+                </div>
+                <div class="dash-rc-badges">
+                  <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+                  <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
+                </div>
+              </button>`).join('') : `<div class="empty-state"><strong>No orders yet</strong><p>New storefront orders will appear here live.</p></div>`}
           </div>
         </div>
 
@@ -1111,7 +1132,7 @@ export async function renderOrders(root, { app, params = {} }) {
         <input type="date" id="ord-from" value="${esc(orderUi.dateFrom)}" title="From date" />
         <input type="date" id="ord-to" value="${esc(orderUi.dateTo)}" title="To date" />
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead>
             <tr>
@@ -1169,6 +1190,57 @@ export async function renderOrders(root, { app, params = {} }) {
             }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No orders in this queue</strong><p>Switch queue tabs or adjust filters to view other orders.</p></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${rows.length ? rows.map(o => {
+          const f = getOrderFlags(o);
+          const sh = o.shipment || {};
+          const local = isLocalDelivery(sh.courier);
+          const addr = o.shippingAddress || {};
+          const age = fmtRelativeAge(o.createdAt || o.createdAtMs);
+          const codAmt = getCodCollectionAmount(o);
+          const units = (o.items || []).reduce((s, it) => s + Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0)), 0);
+          return `
+          <div class="mobile-entity-card ${orderUi.selected.has(o.id) ? 'selected' : ''}">
+            <div class="mec-head">
+              <div class="mec-head-left">
+                <input type="checkbox" data-osel="${esc(o.id)}" ${orderUi.selected.has(o.id) ? 'checked' : ''} aria-label="Select order ${esc(o.orderNumber || o.id)}" />
+                <div class="mec-title-wrap">
+                  <strong class="mono clickable-title" data-open-order="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <span class="text-xs text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}${age ? ` · ${esc(age)}` : ''}</span>
+                </div>
+              </div>
+              <div class="mec-head-right">
+                <strong class="tabular text-sm">${esc(fmtMoney(o.total || 0))}</strong>
+                ${app.renderKebabTrigger(`ord:${o.id}`)}
+              </div>
+            </div>
+            <div class="mec-meta-row">
+              <span class="fw-600 truncate">${esc(o.customerName || addr.name || 'Customer')}</span>
+              <span class="text-xs text-muted">${units} unit(s)${o.refundedAmount ? ` · <span class="text-danger">-${esc(fmtMoney(o.refundedAmount))}</span>` : ''}</span>
+            </div>
+            <div class="text-xs text-muted">${esc([addr.city, addr.pincode].filter(Boolean).join(' ') || o.customerPhone || addr.phone || '')}</div>
+            <div class="mec-badges">
+              <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
+              <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+              ${f.unpaidCod ? `<span class="cod-amount-pill" style="margin-top:0">Collect ${esc(fmtMoney(codAmt))}</span>` : ''}
+              ${f.cancelReq ? `<span class="flag-chip danger">Cancel Req</span>` : ''}
+              ${f.rto ? `<span class="flag-chip danger">RTO</span>` : ''}
+              ${f.failedAttempt ? `<span class="flag-chip danger">Failed ×${Number(sh.attempts || 1)}</span>` : ''}
+              ${f.unverifiedUpi ? `<span class="flag-chip warn">Verify UPI</span>` : ''}
+              ${o.isManualOrder ? `<span class="flag-chip">Manual</span>` : ''}
+            </div>
+            ${sh.courier ? `
+              <div class="order-courier-mini">
+                <span>${esc(sh.courier)}</span>
+                ${local
+                  ? (sh.riderNote ? `<span class="text-muted truncate">${esc(sh.riderNote)}</span>` : '')
+                  : (sh.trackingUrl
+                    ? `<a href="${esc(safeUrl(sh.trackingUrl))}" target="_blank" rel="noopener">${esc(sh.trackingNumber || 'Track')}</a>`
+                    : (sh.trackingNumber ? `<span class="mono text-muted">${esc(sh.trackingNumber)}</span>` : ''))}
+              </div>` : ''}
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No orders in this queue</strong><p>Switch queue tabs or adjust filters to view other orders.</p></div>`}
       </div>
       <div class="pagination">
         <span>Page ${orderUi.page} of ${totalPages} (${filtered.length} total)</span>
@@ -2315,7 +2387,7 @@ export async function renderPayments(root, { app }) {
     </div>
 
     <div class="panel">
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         ${payTab === 'refunds' ? `
           <table class="data-table">
             <thead><tr><th>Order</th><th>Customer</th><th class="num">Amount</th><th>Method</th><th>External Ref</th><th>Status</th><th>Date</th></tr></thead>
@@ -2365,6 +2437,72 @@ export async function renderPayments(root, { app }) {
             </tbody>
           </table>
         `}
+      </div>
+      <div class="mobile-card-list">
+        ${payTab === 'refunds' ? (
+          refunds.length ? refunds.map(r => `
+            <div class="mobile-entity-card">
+              <div class="mec-head">
+                <div class="mec-title-wrap">
+                  <strong class="mono">${esc(r.orderNumber)}</strong>
+                  <span class="text-xs text-muted">${esc(fmtDate(r.at, true))}</span>
+                </div>
+                <strong class="tabular text-sm text-danger">${esc(fmtMoney(r.amount || 0))}</strong>
+              </div>
+              <div class="mec-meta-row">
+                <span class="fw-600 truncate">${esc(r.customerName || '—')}</span>
+                <span class="text-xs text-muted">${esc(r.method || 'UPI')}</span>
+              </div>
+              <div class="mec-badges">
+                <span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status || 'Processing')}</span>
+                <span class="mono text-xs text-muted">Ref: ${esc(r.reference || 'Not recorded')}</span>
+              </div>
+            </div>`).join('') : `<div class="empty-state"><strong>No refunds recorded</strong><p>Record full or partial refunds with external bank/UPI reference numbers.</p></div>`
+        ) : (payTab === 'cod' || payTab === 'all_cod') ? (
+          listForTab.length ? listForTab.map(o => `
+            <div class="mobile-entity-card">
+              <div class="mec-head">
+                <div class="mec-title-wrap">
+                  <strong class="mono clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <span class="text-xs text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</span>
+                </div>
+                <div class="mec-head-right">
+                  <strong class="tabular text-sm">${esc(fmtMoney(o.total || 0))}</strong>
+                  ${app.renderKebabTrigger(`cod:${o.id}`)}
+                </div>
+              </div>
+              <div class="mec-meta-row">
+                <span class="fw-600 truncate">${esc(o.customerName || '—')}</span>
+                <span class="text-xs text-muted">${esc(o.customerPhone || '')}</span>
+              </div>
+              <div class="mec-badges">
+                <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
+                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? esc(o.paymentStatus || 'Paid') : esc(o.paymentStatus || 'Pending')}</span>
+              </div>
+            </div>`).join('') : `<div class="empty-state"><strong>COD queue is clear</strong><p>No COD orders awaiting collection in this view.</p></div>`
+        ) : (
+          listForTab.length ? listForTab.map(o => `
+            <div class="mobile-entity-card">
+              <div class="mec-head">
+                <div class="mec-title-wrap">
+                  <strong class="mono clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <span class="text-xs text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</span>
+                </div>
+                <div class="mec-head-right">
+                  <strong class="tabular text-sm">${esc(fmtMoney(o.total || 0))}</strong>
+                  ${app.renderKebabTrigger(`upi:${o.id}`)}
+                </div>
+              </div>
+              <div class="mec-meta-row">
+                <span class="fw-600 truncate">${esc(o.customerName || '—')}</span>
+                <span class="text-xs text-muted">${esc(o.customerPhone || '')}</span>
+              </div>
+              <div class="mec-badges">
+                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? 'Verified' : esc(o.paymentStatus || 'Awaiting Verification')}</span>
+                <span class="mono text-xs text-muted">UTR: ${esc(o.utr || '—')}</span>
+              </div>
+            </div>`).join('') : `<div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div>`
+        )}
       </div>
     </div>
   `;
@@ -2625,7 +2763,7 @@ export async function renderShipments(root, { app }) {
           ${courierChoices.map(c => `<option value="${esc(c)}" ${shipUi.courier === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
         </select>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead>
             <tr>
@@ -2679,6 +2817,48 @@ export async function renderShipments(root, { app }) {
             }).join('') : `<tr><td colspan="9"><div class="empty-state"><strong>No shipments in this tab</strong><p>Confirmed orders move here automatically for dispatch and tracking.</p></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${rows.length ? rows.map(o => {
+          const sh = o.shipment || {};
+          const local = isLocalDelivery(sh.courier);
+          const unpaidCod = isUnpaidCod(o);
+          const codAmt = getCodCollectionAmount(o);
+          const addr = o.shippingAddress || {};
+          const lastEv = sh.events?.length ? sh.events[sh.events.length - 1] : null;
+          const age = fmtRelativeAge(o.shippedAt || o.confirmedAt || o.createdAt || o.createdAtMs);
+          return `
+          <div class="mobile-entity-card ${shipUi.selected.has(o.id) ? 'selected' : ''}">
+            <div class="mec-head">
+              <div class="mec-head-left">
+                <input type="checkbox" data-shsel="${esc(o.id)}" ${shipUi.selected.has(o.id) ? 'checked' : ''} aria-label="Select shipment ${esc(o.orderNumber || o.id)}" />
+                <div class="mec-title-wrap">
+                  <strong class="mono clickable-title" data-shord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</strong>
+                  <span class="text-xs text-muted">${esc(o.customerName || addr.name || 'Customer')}${age ? ` · ${esc(age)}` : ''}</span>
+                </div>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`ship:${o.id}`)}</div>
+            </div>
+            <div class="mec-meta-row">
+              <span class="text-xs text-muted">${esc([addr.city, addr.pincode].filter(Boolean).join(' ') || '—')}</span>
+              <span class="text-xs fw-600">${sh.courier ? esc(sh.courier) : '<span class="text-muted">Unassigned</span>'}</span>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${badgeClassForStatus(sh.status || o.status)}">${esc(sh.status || o.status)}</span>
+              ${unpaidCod ? `<span class="cod-amount-pill" style="margin-top:0">COD ${esc(fmtMoney(codAmt))}</span>` : `<span class="badge">Prepaid</span>`}
+              ${Number(sh.attempts || 0) > 0 ? `<span class="flag-chip danger">${sh.attempts} failed</span>` : ''}
+            </div>
+            ${(local ? sh.riderNote : (sh.trackingUrl || sh.trackingNumber)) || sh.expectedDeliveryDate || lastEv?.note ? `
+              <div class="order-courier-mini">
+                ${local
+                  ? (sh.riderNote ? `<span>${esc(sh.riderNote)}</span>` : '')
+                  : (sh.trackingUrl
+                    ? `<a href="${esc(safeUrl(sh.trackingUrl))}" target="_blank" rel="noopener">${esc(sh.trackingNumber || 'Track Link')}</a>`
+                    : (sh.trackingNumber ? `<span class="mono">${esc(sh.trackingNumber)}</span>` : ''))}
+                ${sh.expectedDeliveryDate ? `<span class="text-muted">ETA: ${esc(fmtDate(sh.expectedDeliveryDate))}</span>` : (lastEv?.note ? `<span class="text-muted truncate">${esc(lastEv.note)}</span>` : '')}
+              </div>` : ''}
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No shipments in this tab</strong><p>Confirmed orders move here automatically for dispatch and tracking.</p></div>`}
       </div>
     </div>
   `;
@@ -2765,7 +2945,7 @@ export async function renderReturns(root, { app }) {
           ${RETURN_STATUSES.map(s => `<option ${retUi.status === s ? 'selected' : ''}>${s}</option>`).join('')}
         </select>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Request / Order</th><th>Type</th><th>Customer</th><th>Item</th><th>7-Day Window</th><th>Condition</th><th>Restocked</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -2792,6 +2972,35 @@ export async function renderReturns(root, { app }) {
             }).join('') : `<tr><td colspan="9"><div class="empty-state"><strong>No return or exchange requests</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${filtered.length ? filtered.map(r => {
+          const linked = ordersById[r.orderId] || ordersByNum[r.orderNumber];
+          const rw = linked ? getReturnWindowInfo(linked, windowDays) : null;
+          const winHtml = !rw || !rw.delivered
+            ? ''
+            : (rw.expired
+              ? `<span class="badge badge-danger">Past ${windowDays}d</span>`
+              : `<span class="badge badge-success">${rw.daysLeft}d left</span>`);
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong class="mono">${esc(r.orderNumber || r.orderId || r.id.slice(0,8))}</strong>
+                <span class="text-xs text-muted">${esc(r.customerName || '—')} · ${esc(fmtDate(r.createdAt || r.createdAtMs))}</span>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`ret:${r.id}`)}</div>
+            </div>
+            <div class="text-sm">${esc(r.productTitle || 'Item')} (${esc(r.size || '—')}) × ${r.quantity || 1}</div>
+            <div class="mec-badges">
+              <span class="badge badge-dark">${esc(r.type || 'Return')}</span>
+              <span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status || 'Requested')}</span>
+              ${winHtml}
+              <span class="badge">${esc(r.itemCondition || 'Pending')}</span>
+              ${r.restocked ? '<span class="badge badge-success">Restocked</span>' : ''}
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No return or exchange requests</strong></div>`}
       </div>
     </div>
   `;
@@ -2932,7 +3141,7 @@ export async function renderCustomers(root, { app }) {
       <div class="toolbar">
         <div class="search-field">${icon('search', 14)}<input id="cust-search" type="search" placeholder="Name, email, or phone…" value="${esc(custSearch)}" /></div>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap desktop-only-table">
         <table class="data-table">
           <thead><tr><th>Customer</th><th>Phone</th><th>Registered</th><th class="num">Orders</th><th class="num">Total Spend</th><th>Last Order</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
@@ -2949,6 +3158,27 @@ export async function renderCustomers(root, { app }) {
               </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No customers found</strong></div></td></tr>`}
           </tbody>
         </table>
+      </div>
+      <div class="mobile-card-list">
+        ${rows.length ? rows.map(u => `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.name || u.displayName || 'Customer')}</strong>
+                <span class="text-xs text-muted truncate">${esc(u.email || '—')}</span>
+              </div>
+              <div class="mec-head-right">${app.renderKebabTrigger(`cust:${u.id}`)}</div>
+            </div>
+            <div class="mec-meta-row">
+              <span class="text-xs text-muted">${esc(u.phone || 'No phone')}</span>
+              <strong class="tabular text-sm">${esc(fmtMoney(u.computedSpent))}</strong>
+            </div>
+            <div class="mec-badges">
+              <span class="badge ${u.status === 'blocked' ? 'badge-danger' : 'badge-success'}">${esc(u.status || 'Active')}</span>
+              <span class="badge">${u.computedOrders} order(s)</span>
+              <span class="text-xs text-muted">Last: ${esc(fmtDate(u.lastOrderDate))}</span>
+            </div>
+          </div>`).join('') : `<div class="empty-state"><strong>No customers found</strong></div>`}
       </div>
     </div>
   `;
