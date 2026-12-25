@@ -11,7 +11,7 @@ import {
 } from './firebase.js';
 import {
   esc, icon, money, fmtNum, fmtDate, renderTemplate, triggerPrintHtml, renderCode128Svg,
-  draftStore, setBtnLoading, withBtnLoading, debounce, safeUrl
+  draftStore, setBtnLoading, withBtnLoading, debounce, safeUrl, renderViewSkeleton
 } from './utils.js';
 import { renderDashboard, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
 import { renderProducts, renderSkus, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
@@ -493,7 +493,7 @@ export async function navigate(routeId, params = {}) {
   renderSidebar();
 
   const root = document.getElementById('view-root');
-  root.innerHTML = `<div class="panel"><div class="panel-body"><div class="skeleton" style="width:40%;height:20px;margin-bottom:12px"></div><div class="skeleton" style="width:100%;height:120px"></div></div></div>`;
+  root.innerHTML = renderViewSkeleton(item.id);
 
   try {
     const renderer = ROUTE_RENDERERS[item.id] || renderDashboard;
@@ -1117,14 +1117,21 @@ async function verifyAdminAndBoot(user) {
     document.getElementById('admin-role-label').textContent = state.admin.role;
     document.getElementById('admin-avatar').textContent = (state.admin.displayName || 'A').charAt(0).toUpperCase();
 
-    showScreen('app-shell');
-    attachLiveListeners();
-    await refreshCollections();
-
     const hashRoute = location.hash.replace('#', '');
     const startRoute = FLAT_NAV.some(n => !n.href && n.id === hashRoute && hasPermission(state.admin, n.perm))
       ? hashRoute
       : (FLAT_NAV.find(n => !n.href && hasPermission(state.admin, n.perm))?.id || 'dashboard');
+    const startItem = FLAT_NAV.find(n => n.id === startRoute) || FLAT_NAV[0];
+    state.route = startItem.id;
+    document.getElementById('page-title').textContent = startItem.label;
+    document.getElementById('page-subtitle').textContent = startItem.subtitle;
+    applyDynamicBranding();
+    renderSidebar();
+    document.getElementById('view-root').innerHTML = renderViewSkeleton(startItem.id);
+
+    showScreen('app-shell');
+    attachLiveListeners();
+    await refreshCollections();
     await navigate(startRoute);
   } catch (err) {
     console.error('Auth verification failed:', err);
@@ -1172,6 +1179,7 @@ function bindGlobalEvents() {
 
   // Topbar refresh
   document.getElementById('topbar-refresh-btn').onclick = (e) => withBtnLoading(e.currentTarget, async () => {
+    document.getElementById('view-root').innerHTML = renderViewSkeleton(state.route);
     await refreshCollections();
     await navigate(state.route);
     toast('Data refreshed from Firestore.', 'success', 2000);

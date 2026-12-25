@@ -886,4 +886,273 @@ export function bindLiveSearch(root, inputId, { btnId = null, onSearch, delay = 
   }
 }
 
+// ---------- Shimmer Skeletons (Dashboard, Tables & Editors) ----------
+const skelBar = (w = '100%', h = 14, cls = '') =>
+  `<span class="skeleton ${cls}" style="width:${w};height:${h}px"></span>`;
 
+const skelRankBars = (count = 5) => {
+  const widths = ['92%', '74%', '58%', '41%', '29%', '20%'];
+  return `<div class="skel-rank-list">${Array.from({ length: count }, (_, i) => `
+    <div class="skel-rank-item">
+      <div class="skel-row-between">${skelBar(i % 2 ? '38%' : '46%', 11)}${skelBar('22%', 11)}</div>
+      ${skelBar(widths[i % widths.length], 8, 'skeleton-pill')}
+    </div>`).join('')}</div>`;
+};
+
+export function renderDashboardSkeleton() {
+  const barHeights = [34, 52, 41, 68, 56, 82, 62, 48, 76, 90, 64, 72];
+  return `
+    <div class="dash-wrap" role="status" aria-busy="true" aria-label="Loading dashboard">
+      <span class="sr-only">Loading dashboard data…</span>
+
+      <!-- Command Header -->
+      <div class="dash-head">
+        <div class="skel-col" style="gap:9px;max-width:340px">
+          ${skelBar('68%', 26)}
+          ${skelBar('92%', 13)}
+        </div>
+        <div class="dash-controls">
+          <div class="skel-seg-group">
+            ${[48, 34, 34, 48, 30].map(w => skelBar(`${w}px`, 26)).join('')}
+          </div>
+          <div class="dash-actions-row">
+            ${skelBar('128px', 34)}
+            ${skelBar('122px', 34)}
+          </div>
+        </div>
+      </div>
+
+      <!-- Attention Strip -->
+      <div class="dash-attention">
+        ${skelBar('116px', 14)}
+        ${skelBar('108px', 28, 'skeleton-pill')}
+        ${skelBar('126px', 28, 'skeleton-pill')}
+        ${skelBar('102px', 28, 'skeleton-pill')}
+      </div>
+
+      <!-- Executive Hero Row -->
+      <div class="dash-hero-grid">
+        <div class="dash-hero-card">
+          <div class="skel-col" style="gap:12px">
+            <div class="skel-row-between">
+              ${skelBar('96px', 12, 'skeleton-dark')}
+              ${skelBar('82px', 20, 'skeleton-dark skeleton-pill')}
+            </div>
+            ${skelBar('62%', 38, 'skeleton-dark')}
+          </div>
+          <div class="dash-hero-spark">${skelBar('100%', 54, 'skeleton-dark')}</div>
+          <div class="dash-hero-meta">
+            ${[0, 1, 2].map(() => `
+              <div class="dash-hero-meta-item skel-col" style="gap:7px">
+                ${skelBar('64%', 10, 'skeleton-dark')}
+                ${skelBar('82%', 15, 'skeleton-dark')}
+              </div>`).join('')}
+          </div>
+        </div>
+
+        <div class="dash-kpi-2x2">
+          ${[0, 1, 2, 3].map(() => `
+            <div class="dash-metric-card">
+              <div class="dash-metric-top">
+                ${skelBar('52%', 12)}
+                ${skelBar('64px', 20, 'skeleton-pill')}
+              </div>
+              ${skelBar('62%', 26)}
+              ${skelBar('74%', 11)}
+            </div>`).join('')}
+        </div>
+      </div>
+
+      <!-- Order Fulfillment Pipeline -->
+      <div class="dash-funnel-card">
+        <div class="dash-funnel-head">
+          ${skelBar('196px', 17)}
+          ${skelBar('96px', 26)}
+        </div>
+        ${skelBar('100%', 10, 'skeleton-pill')}
+        <div class="dash-funnel-grid">
+          ${[0, 1, 2, 3, 4, 5].map(() => `
+            <div class="dash-funnel-cell" style="cursor:default">
+              <div class="skel-row" style="gap:6px">${skelBar('8px', 8, 'skeleton-circle')}${skelBar('64%', 11)}</div>
+              ${skelBar('38%', 22)}
+            </div>`).join('')}
+        </div>
+      </div>
+
+      <!-- Main Analytics Split -->
+      <div class="dash-main-grid">
+        <div class="panel dash-trend-panel">
+          <div class="panel-header">
+            <div class="skel-col" style="gap:7px;max-width:240px">
+              ${skelBar('64%', 17)}
+              ${skelBar('86%', 11)}
+            </div>
+            <div class="skel-seg-group">${skelBar('62px', 24)}${skelBar('54px', 24)}</div>
+          </div>
+          <div class="panel-body dash-trend-body">
+            <div class="skel-chart-area" aria-hidden="true">
+              ${barHeights.map(pct => `<span class="skeleton skel-chart-bar" style="height:${pct}%"></span>`).join('')}
+            </div>
+            <div class="dash-trend-stats">
+              ${[0, 1, 2, 3].map(() => `
+                <div class="dash-trend-stat">
+                  ${skelBar('62%', 10)}
+                  ${skelBar('78%', 16)}
+                </div>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="dash-side-stack">
+          <div class="panel">
+            <div class="panel-header">${skelBar('112px', 16)}${skelBar('68px', 11)}</div>
+            <div class="panel-body">
+              <div class="donut-wrap">
+                <span class="skeleton skeleton-donut" aria-hidden="true"></span>
+                <div class="donut-legend skel-col" style="gap:12px">
+                  <div class="skel-row-between">${skelBar('42%', 12)}${skelBar('34%', 12)}</div>
+                  <div class="skel-row-between">${skelBar('38%', 12)}${skelBar('38%', 12)}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">${skelBar('156px', 16)}${skelBar('60px', 24)}</div>
+            <div class="panel-body">
+              <div class="dash-stat-row">
+                ${[0, 1, 2].map(() => `
+                  <div class="dash-mini-stat skel-col" style="gap:6px;align-items:center">
+                    ${skelBar('66%', 10)}
+                    ${skelBar('44%', 18)}
+                  </div>`).join('')}
+              </div>
+              ${skelRankBars(3)}
+              <div class="dash-val-banner">
+                ${skelBar('48%', 12)}
+                ${skelBar('28%', 16)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent Orders & Top Performers -->
+      <div class="dash-bottom-grid">
+        <div class="panel">
+          <div class="panel-header">${skelBar('120px', 16)}${skelBar('74px', 24)}</div>
+          <div class="dash-recent-desktop">
+            <div class="skel-table-head skel-cols-5">
+              ${['48%', '56%', '54%', '46%', '42%'].map(w => skelBar(w, 10)).join('')}
+            </div>
+            ${Array.from({ length: 6 }, () => `
+              <div class="skel-table-row skel-cols-5">
+                <div class="skel-col" style="gap:6px">${skelBar('78%', 12)}${skelBar('52%', 10)}</div>
+                <div class="skel-col" style="gap:6px">${skelBar('84%', 12)}${skelBar('58%', 10)}</div>
+                ${skelBar('82%', 22, 'skeleton-pill')}
+                ${skelBar('72%', 22, 'skeleton-pill')}
+                <div style="display:flex;justify-content:flex-end">${skelBar('68%', 13)}</div>
+              </div>`).join('')}
+          </div>
+          <div class="dash-recent-mobile">
+            ${Array.from({ length: 4 }, () => `
+              <div class="skel-mob-card">
+                <div class="skel-row-between">${skelBar('38%', 13)}${skelBar('26%', 13)}</div>
+                <div class="skel-row-between">${skelBar('54%', 12)}${skelBar('24%', 11)}</div>
+                <div class="skel-row">${skelBar('96px', 22, 'skeleton-pill')}${skelBar('72px', 22, 'skeleton-pill')}</div>
+              </div>`).join('')}
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header" style="flex-wrap:wrap;gap:8px">
+            ${skelBar('124px', 16)}
+            <div class="skel-row" style="gap:6px">
+              ${[68, 58, 44, 54].map(w => skelBar(`${w}px`, 26, 'skeleton-pill')).join('')}
+            </div>
+          </div>
+          <div class="panel-body">${skelRankBars(6)}</div>
+        </div>
+      </div>
+
+      <!-- Transparency Note -->
+      <div class="skel-card" style="padding:13px 16px">
+        ${skelBar('86%', 12)}
+      </div>
+    </div>`;
+}
+
+export function renderTableSkeleton({ withTabs = false, rows = 8 } = {}) {
+  return `
+    <div class="skel-view" role="status" aria-busy="true" aria-label="Loading view">
+      <span class="sr-only">Loading content…</span>
+      <div class="view-header">
+        <div class="skel-col" style="gap:8px;max-width:300px">${skelBar('62%', 22)}${skelBar('88%', 12)}</div>
+        <div class="skel-row">${skelBar('104px', 34)}${skelBar('124px', 34)}</div>
+      </div>
+      ${withTabs ? `<div class="skel-tabs">${[96, 108, 86, 94].map(w => skelBar(`${w}px`, 34, 'skeleton-pill')).join('')}</div>` : ''}
+      <div class="panel">
+        <div class="toolbar">
+          ${skelBar('260px', 34)}
+          ${skelBar('132px', 34)}
+          ${skelBar('132px', 34)}
+        </div>
+        <div class="desktop-only-table">
+          <div class="skel-table-head skel-cols-6">
+            ${['60%', '72%', '56%', '54%', '50%', '34%'].map(w => skelBar(w, 10)).join('')}
+          </div>
+          ${Array.from({ length: rows }, () => `
+            <div class="skel-table-row skel-cols-6">
+              ${skelBar('74%', 13)}
+              <div class="skel-col" style="gap:6px">${skelBar('82%', 13)}${skelBar('52%', 10)}</div>
+              ${skelBar('68%', 12)}
+              ${skelBar('72%', 22, 'skeleton-pill')}
+              ${skelBar('64%', 13)}
+              <div style="display:flex;justify-content:flex-end">${skelBar('26px', 26)}</div>
+            </div>`).join('')}
+        </div>
+        <div class="mobile-card-list">
+          ${Array.from({ length: 5 }, () => `
+            <div class="skel-mob-card">
+              <div class="skel-row-between">${skelBar('36%', 13)}${skelBar('28%', 20, 'skeleton-pill')}</div>
+              ${skelBar('78%', 13)}
+              <div class="skel-row-between">${skelBar('46%', 11)}${skelBar('22%', 13)}</div>
+            </div>`).join('')}
+        </div>
+        <div class="skel-foot-bar">
+          ${skelBar('168px', 12)}
+          <div class="skel-row">${skelBar('74px', 30)}${skelBar('58px', 30)}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+export function renderEditorSkeleton({ withTabs = true } = {}) {
+  return `
+    <div class="skel-view" role="status" aria-busy="true" aria-label="Loading view">
+      <span class="sr-only">Loading content…</span>
+      <div class="view-header">
+        <div class="skel-col" style="gap:8px;max-width:300px">${skelBar('60%', 22)}${skelBar('86%', 12)}</div>
+        <div class="skel-row">${skelBar('116px', 34)}</div>
+      </div>
+      ${withTabs ? `<div class="skel-tabs">${[104, 92, 118, 86].map(w => skelBar(`${w}px`, 34, 'skeleton-pill')).join('')}</div>` : ''}
+      <div class="skel-form-grid">
+        ${[0, 1].map(() => `
+          <div class="panel">
+            <div class="panel-header">${skelBar('46%', 16)}</div>
+            <div class="panel-body skel-col" style="gap:14px">
+              ${[0, 1, 2, 3].map(() => `<div class="skel-field">${skelBar('32%', 11)}${skelBar('100%', 36)}</div>`).join('')}
+            </div>
+          </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+export function renderViewSkeleton(routeId) {
+  if (routeId === 'dashboard') return renderDashboardSkeleton();
+  if (['settings', 'homepage', 'policies', 'marketing', 'bulk-io', 'reports'].includes(routeId)) {
+    return renderEditorSkeleton({ withTabs: routeId !== 'settings' });
+  }
+  const tabbed = ['orders', 'payments', 'shipments', 'inventory', 'returns', 'reviews', 'support'].includes(routeId);
+  return renderTableSkeleton({ withTabs: tabbed });
+}
