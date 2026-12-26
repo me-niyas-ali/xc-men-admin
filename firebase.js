@@ -87,7 +87,6 @@ export const COLLECTIONS = {
   coupons: 'coupons',
   reviews: 'reviews',
   returns: 'returns',
-  notifications: 'notifications',
   inventoryLogs: 'inventory_logs',
   suppliers: 'suppliers',
   purchaseOrders: 'purchase_orders',
@@ -138,12 +137,6 @@ export const DEFAULT_STORE_SETTINGS = {
   gstNumber: '',
   invoiceFooter: 'Thank you for shopping with us.',
   maintenanceMode: false,
-  notificationPrefs: {
-    orderAlerts: true,
-    lowStockAlerts: true,
-    upiVerificationAlerts: true,
-    returnAlerts: true
-  },
   whatsappTemplates: {
     orderConfirmed: 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} for {{total}} is confirmed! We will share tracking shortly.',
     orderShipped: 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} has shipped via {{courier}}. Tracking: {{trackingNumber}}',
@@ -165,7 +158,6 @@ export const ALL_PERMISSIONS = [
   { key: 'homepage', label: 'Homepage CMS Editor' },
   { key: 'policies', label: 'Policies & Content Pages' },
   { key: 'reviews', label: 'Review Moderation' },
-  { key: 'notifications', label: 'Customer Notifications' },
   { key: 'support', label: 'Support Tickets & Enquiries' },
   { key: 'reports', label: 'Reports & Analytics' },
   { key: 'settings', label: 'Store Settings & Branding' },

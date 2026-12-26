@@ -15,7 +15,7 @@ import {
 } from './utils.js';
 import { renderDashboard, renderActionCenter, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
 import { renderProducts, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
-import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderNotifications, renderSupport, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
+import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderSupport, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
 
 // ---------- Global Shared Application State ----------
 export const state = {
@@ -38,7 +38,6 @@ export const state = {
     suppliers: [],
     purchaseOrders: [],
     reviews: [],
-    notifications: [],
     supportTickets: [],
     shippingZones: [],
     inventoryLogs: [],
@@ -101,7 +100,6 @@ export const NAV_GROUPS = [
       { id: 'homepage', label: 'Homepage Editor', icon: 'layout', perm: 'homepage', subtitle: 'Announcements, hero, banners & sections' },
       { id: 'policies', label: 'Policies & Content', icon: 'file', perm: 'policies', subtitle: 'Shipping, return, refund, privacy & terms' },
       { id: 'shipping-zones', label: 'Shipping Zones', icon: 'mapPin', perm: 'shipping', subtitle: 'PIN code rules, fees & delivery checks' },
-      { id: 'notifications', label: 'Notifications', icon: 'bell', perm: 'notifications', subtitle: 'Alert queues, subscriptions & preferences' },
       { id: 'support', label: 'Support Tickets', icon: 'message', perm: 'support', subtitle: 'Customer enquiries & quick replies', badgeKey: 'openTickets' },
       { id: 'settings', label: 'Store Settings', icon: 'settings', perm: 'settings', subtitle: 'Branding, currency, payments, tax & ops' },
       { id: 'admin-users', label: 'Admin Users & Roles', icon: 'shield', perm: 'manage_admins', subtitle: 'Owner-only RBAC & permission management' },
@@ -134,7 +132,6 @@ const ROUTE_RENDERERS = {
   policies: renderPolicies,
   'shipping-zones': renderShippingZones,
   reviews: renderReviews,
-  notifications: renderNotifications,
   support: renderSupport,
   reports: renderReports,
   settings: renderStoreSettings,
@@ -284,7 +281,7 @@ export async function refreshCollections(names = null) {
   const all = names || [
     'products', 'productPrivate', 'categories', 'brands', 'orders', 'returns',
     'users', 'coupons', 'suppliers', 'purchaseOrders', 'reviews',
-    'notifications', 'supportTickets', 'shippingZones', 'inventoryLogs',
+    'supportTickets', 'shippingZones', 'inventoryLogs',
     'adminUsers', 'activityLogs'
   ];
 
@@ -324,10 +321,6 @@ export async function refreshCollections(names = null) {
   load('reviews', async () => {
     const list = await safeGetDocs(COLLECTIONS.reviews);
     state.cache.reviews = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
-  });
-  load('notifications', async () => {
-    const list = await safeGetDocs(COLLECTIONS.notifications, [limit(200)]);
-    state.cache.notifications = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
   });
   load('supportTickets', async () => {
     const list = await safeGetDocs(COLLECTIONS.supportTickets);

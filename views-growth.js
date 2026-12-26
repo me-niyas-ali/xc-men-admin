@@ -1247,86 +1247,7 @@ export async function renderReviews(root, { app }) {
 }
 
 // ============================================================================
-// 7. CUSTOMER NOTIFICATIONS (Draft + Loader)
-// ============================================================================
-let nfPage = 1;
-export async function renderNotifications(root, { app }) {
-  const { state } = app;
-  const list = state.cache.notifications;
-  const nfPg = paginate(list, nfPage);
-  nfPage = nfPg.page;
-  const pagedNf = nfPg.rows;
-  root.innerHTML = `
-    <div class="view-header">
-      <div class="view-header-meta"><h2>Notifications &amp; Subscriptions</h2><p>In-app queue and alert records for orders, shipments, back-in-stock, price-drops &amp; returns.</p></div>
-      <button class="btn btn-primary" id="nf-add">${icon('plus', 15)} Queue Notification</button>
-    </div>
-    <div class="alert alert-info text-xs"><strong>Delivery Transparency:</strong> Creating a record queues an in-app notification in Firestore. External Email, SMS, or WhatsApp dispatch requires a connected backend provider (Cloud Functions + Twilio/Resend/WhatsApp Business API). No delivery is claimed as sent without provider confirmation.</div>
-    <div class="panel"><div class="table-wrap desktop-only-table"><table class="data-table">
-      <thead><tr><th>Type</th><th>Recipient</th><th>Message</th><th>Delivery Status</th><th>Date</th></tr></thead>
-      <tbody>
-        ${pagedNf.length ? pagedNf.map(n => `
-          <tr>
-          <td><span class="badge">${esc(n.type || 'order')}</span></td>
-          <td class="text-sm">${esc(n.recipient || n.userId || 'All')}</td>
-          <td class="text-sm">${esc(n.message || n.title || '')}</td>
-          <td><span class="badge badge-warning">${esc(n.deliveryStatus || 'Queued (In-App)')}</span></td>
-          <td class="text-xs text-muted">${esc(fmtDate(n.createdAt || n.createdAtMs, true))}</td>
-        </tr>`).join('') : `<tr><td colspan="5"><div class="empty-state"><strong>No notification records yet</strong></div></td></tr>`}
-      </tbody>
-    </table></div>
-    <div class="mobile-card-list">
-      ${pagedNf.length ? pagedNf.map(n => `
-        <div class="mobile-entity-card">
-          <div class="mec-head">
-            <div class="mec-badges">
-              <span class="badge">${esc(n.type || 'order')}</span>
-              <span class="badge badge-warning">${esc(n.deliveryStatus || 'Queued (In-App)')}</span>
-            </div>
-            <span class="text-xs text-muted">${esc(fmtDate(n.createdAt || n.createdAtMs, true))}</span>
-          </div>
-          <div class="text-xs fw-600 truncate">${esc(n.recipient || n.userId || 'All')}</div>
-          <div class="text-sm">${esc(n.message || n.title || '')}</div>
-        </div>`).join('') : `<div class="empty-state"><strong>No notification records yet</strong></div>`}
-    ${renderPaginationBar('nf', nfPg, 'notification(s)')}</div>`;
-  bindPagination(root, 'nf', () => nfPage, (p) => { nfPage = p; }, () => renderNotifications(root, { app }));
-  root.querySelector('#nf-add').onclick = () => {
-    let draftCtl = null;
-    app.openModal({
-      title: 'Queue Customer Notification',
-      body: `
-        <div id="nf-draft-slot"></div>
-        <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
-        <div class="field"><label>Type</label><select id="nf-t"><option>order_update</option><option>shipment_update</option><option>back_in_stock</option><option>price_drop</option><option>return_update</option><option>refund_update</option></select></div>
-        <div class="field"><label>Customer UID / Email</label><input id="nf-r" placeholder="user@example.com or UID" /></div>
-        <div class="field"><label>Message</label><textarea id="nf-m" rows="3"></textarea></div>
-      `,
-      footer: `<button type="button" class="btn btn-secondary" id="nf-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="nf-no">Cancel</button><button class="btn btn-primary" id="nf-yes">Queue Record</button>`,
-      onMount: (mb, mf) => {
-        draftCtl = app.attachFormDraft(mb, {
-          key: 'notification:new', bannerHost: mb.querySelector('#nf-draft-slot'), saveBtn: mf.querySelector('#nf-draft'),
-          getData: () => ({ t: mb.querySelector('#nf-t').value, r: mb.querySelector('#nf-r').value, m: mb.querySelector('#nf-m').value }),
-          applyData: (d) => { if (d.t) mb.querySelector('#nf-t').value = d.t; mb.querySelector('#nf-r').value = d.r || ''; mb.querySelector('#nf-m').value = d.m || ''; }
-        });
-        mf.querySelector('#nf-no').onclick = app.closeModal;
-        mf.querySelector('#nf-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
-          const message = mb.querySelector('#nf-m').value.trim(); if (!message) return app.toast('Message is required.', 'warning');
-          await addDoc(collection(db, COLLECTIONS.notifications), {
-            type: mb.querySelector('#nf-t').value, recipient: mb.querySelector('#nf-r').value.trim(),
-            userId: mb.querySelector('#nf-r').value.trim(), message, deliveryStatus: 'Queued (In-App)',
-            read: false, createdAt: serverTimestamp(), createdAtMs: Date.now()
-          });
-          draftCtl?.clear();
-          await app.refresh(['notifications']); app.closeModal(); app.toast('Notification queued.', 'success'); renderNotifications(root, { app });
-        }, 'Queueing…');
-      },
-      onClose: () => draftCtl?.destroy()
-    });
-  };
-}
-
-// ============================================================================
-// 8. CUSTOMER SUPPORT & ENQUIRIES (Kebab + Draft + Loader)
+// 7. CUSTOMER SUPPORT & ENQUIRIES (Kebab + Draft + Loader)
 // ============================================================================
 const TICKET_STATUSES = ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Closed'];
 let tkPage = 1;
@@ -1460,7 +1381,7 @@ export async function renderSupport(root, { app }) {
 }
 
 // ============================================================================
-// 9. POLICIES & CONTENT EDITOR (`settings/policies` — Draft + Loader)
+// 8. POLICIES & CONTENT EDITOR (`settings/policies` — Draft + Loader)
 // ============================================================================
 const POLICY_KEYS = [
   ['shipping', 'Shipping Policy'],
@@ -1561,7 +1482,7 @@ export async function renderPolicies(root, { app }) {
 }
 
 // ============================================================================
-// 10. REPORTS & ANALYTICS (With Live Search Bars on All Tables)
+// 9. REPORTS & ANALYTICS (With Live Search Bars on All Tables)
 // ============================================================================
 let repTab = 'sales';
 let repSearch = '';
@@ -1760,7 +1681,7 @@ export async function renderReports(root, { app }) {
 }
 
 // ============================================================================
-// 11. ADMIN USERS & ROLES (Owner & Manager ONLY, Kebab + Draft + Loader)
+// 10. ADMIN USERS & ROLES (Owner & Manager ONLY, Kebab + Draft + Loader)
 // ============================================================================
 let admPage = 1;
 export async function renderAdminUsers(root, { app }) {
@@ -1885,7 +1806,7 @@ export async function renderAdminUsers(root, { app }) {
 }
 
 // ============================================================================
-// 12. ACTIVITY LOGS (Immutable Read-Only Audit Trail, Kebab menu)
+// 11. ACTIVITY LOGS (Immutable Read-Only Audit Trail, Kebab menu)
 // ============================================================================
 let alSearch = '';
 let alPage = 1;

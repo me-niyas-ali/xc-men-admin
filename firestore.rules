@@ -15,7 +15,7 @@ rules_version = '2';
 //    - EXACT coupon document reads by uppercase code (NO collection list!)
 // 2. Authenticated customers may read/update ONLY their own `users/{uid}`
 //    (cannot set admin/role fields), read ONLY their own orders/returns/
-//    notifications/support_tickets, and create valid reviews/orders/returns/
+//    support_tickets, and create valid reviews/orders/returns/
 //    tickets with strict field invariants.
 // 3. Administrators are authorized strictly via Firebase Auth Custom Claims
 //    OR an immutable-to-non-owners `admin_users/{uid}` document with
@@ -24,7 +24,7 @@ rules_version = '2';
 //    admin, NEVER update or delete from client).
 // 5. Critical multi-step operations (atomic checkout stock deduction,
 //    coupon usage increment, authoritative pricing/totals, server payment
-//    verification, refunds, notification dispatch, custom claim sync) should
+//    verification, refunds, custom claim sync) should
 //    be executed via Cloud Functions (see README.md).
 // ============================================================================
 
@@ -262,21 +262,7 @@ service cloud.firestore {
       allow delete: if isOwner() && resource.data.status == 'Draft';
     }
 
-    // ---------- 13. Notifications ----------
-    match /notifications/{notifId} {
-      allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
-        hasPermission('notifications') || hasPermission('orders');
-      allow create: if isSignedIn() && (
-        request.resource.data.userId == request.auth.uid ||
-        hasPermission('notifications') || hasPermission('orders') || hasPermission('returns')
-      );
-      allow update: if (isSignedIn() && resource.data.userId == request.auth.uid &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])) ||
-        hasPermission('notifications');
-      allow delete: if isOwner() || hasPermission('notifications');
-    }
-
-    // ---------- 14. Support Tickets ----------
+    // ---------- 13. Support Tickets ----------
     match /support_tickets/{ticketId} {
       allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
         hasPermission('support') || hasPermission('orders');
@@ -287,7 +273,7 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
-    // ---------- 15. Activity Logs (Strictly Immutable Audit Trail) ----------
+    // ---------- 14. Activity Logs (Strictly Immutable Audit Trail) ----------
     match /activity_logs/{logId} {
       allow read: if isOwner() || hasPermission('audit_logs');
       allow create: if isActiveAdmin() &&
