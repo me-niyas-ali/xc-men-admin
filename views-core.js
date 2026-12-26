@@ -1514,6 +1514,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         <div class="field"><label>City *</label><input id="co-city" type="text" placeholder="Kochi" /></div>
         <div class="field"><label>State</label><input id="co-state" type="text" placeholder="Kerala" /></div>
         <div class="field"><label>PIN Code *</label><input id="co-pin" type="text" inputmode="numeric" maxlength="6" placeholder="682016" /><span id="co-pin-status" class="hint"></span></div>
+        <div class="field hidden" id="co-place-wrap"><label>Area / Post Office</label><select id="co-place"></select></div>
         <div class="field"><label>Customer Notes</label><input id="co-notes" type="text" placeholder="Optional delivery note" /></div>
       </div>
 
@@ -1681,14 +1682,33 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
         if (e.target.value !== pin) e.target.value = pin;
         const st = mb.querySelector('#co-pin-status');
-        if (pin.length < 6) { if (st) { st.textContent = ''; st.style.color = ''; } return; }
+        const placeWrap = mb.querySelector('#co-place-wrap');
+        const placeSel = mb.querySelector('#co-place');
+        if (pin.length < 6) {
+          if (st) { st.textContent = ''; st.style.color = ''; }
+          if (placeWrap) placeWrap.classList.add('hidden');
+          if (placeSel) placeSel.innerHTML = '';
+          return;
+        }
         const seq = ++coPinSeq;
-        if (st) { st.textContent = 'Looking up India Post…'; st.style.color = ''; }
+        if (st) { st.textContent = 'Checking PIN directory…'; st.style.color = ''; }
         const meta = await lookupPostalPin(pin);
         if (seq !== coPinSeq) return;
+        const places = Array.isArray(meta.places) ? meta.places : [];
         if (meta.valid) {
           if (meta.city) mb.querySelector('#co-city').value = meta.city;
           if (meta.state) mb.querySelector('#co-state').value = meta.state;
+          if (placeWrap && placeSel) {
+            if (places.length > 1) {
+              placeSel.innerHTML = places.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+              placeWrap.classList.remove('hidden');
+            } else {
+              placeSel.innerHTML = places.length ? `<option value="${esc(places[0])}">${esc(places[0])}</option>` : '';
+              placeWrap.classList.add('hidden');
+            }
+          }
+        } else if (placeWrap) {
+          placeWrap.classList.add('hidden');
         }
         const hit = matchShippingZone(pin, state.cache.shippingZones || [], store, meta);
         if (!shipTouched && hit.valid && hit.serviceable) {
@@ -1700,7 +1720,9 @@ function openCreateOrderModal(app, onCreated = () => {}) {
             st.textContent = hit.message;
             st.style.color = 'var(--danger)';
           } else {
-            const loc = meta.valid ? `${meta.district || meta.city}, ${meta.state}` : 'Offline check';
+            const loc = meta.valid
+              ? `${places.length === 1 ? `${places[0]} · ` : ''}${meta.district || meta.city}, ${meta.state}${places.length > 1 ? ` (${places.length} areas)` : ''}`
+              : 'Offline check';
             st.textContent = `${loc} · ${hit.zone ? `${hit.zone.name} (${hit.rule})` : 'Store default'}`;
             st.style.color = 'var(--success)';
           }
@@ -1817,7 +1839,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
             customerName,
             customerPhone,
             customerEmail,
-            shippingAddress: { name: customerName, phone: customerPhone, line1, city, state: stateName, pincode },
+            shippingAddress: { name: customerName, phone: customerPhone, line1, ...(mb.querySelector('#co-place')?.value.trim() ? { area: mb.querySelector('#co-place').value.trim() } : {}), city, state: stateName, pincode },
             items: orderItems,
             subtotal,
             discount,

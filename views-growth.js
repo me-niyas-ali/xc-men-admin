@@ -1195,7 +1195,7 @@ export async function renderShippingZones(root, { app }) {
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Shipping Zones &amp; PIN Restrictions</h2><p>Match by <strong>Blocked PIN → Exact PIN → District → State → Default</strong> (powered by India Post PIN API with offline fallback).</p></div>
+      <div class="view-header-meta"><h2>Shipping Zones &amp; PIN Restrictions</h2><p>Match by <strong>Blocked PIN → Exact PIN → District → State → Default</strong> (local India Post directory · 19,586 PINs).</p></div>
       <button class="btn btn-primary" id="sz-add">${icon('plus', 15)} Add Shipping Zone</button>
     </div>
 
@@ -1271,19 +1271,23 @@ export async function renderShippingZones(root, { app }) {
     const btn = root.querySelector('#pin-check-btn');
     if (!/^\d{6}$/.test(pin)) { out.innerHTML = `<span class="badge badge-danger">Enter a valid 6-digit PIN</span>`; return; }
     btn.disabled = true; btn.textContent = 'Checking…';
-    out.innerHTML = `<span class="text-xs text-muted">Looking up India Post…</span>`;
+    out.innerHTML = `<span class="text-xs text-muted">Looking up PIN directory…</span>`;
     try {
       const meta = await lookupPostalPin(pin);
       const hit = matchShippingZone(pin, zones, app.state.store || {}, meta);
-      const loc = meta.valid ? `${meta.postOffice ? `${meta.postOffice}, ` : ''}${[meta.district, meta.state].filter(Boolean).join(', ')}` : '';
+      const places = Array.isArray(meta.places) ? meta.places : [];
+      const locBase = meta.valid ? [meta.district, meta.state].filter(Boolean).join(', ') : '';
+      const areaHtml = places.length
+        ? `<span class="text-xs text-muted" title="${esc(places.join(', '))}"> · Areas (${places.length}): ${esc(places.slice(0, 5).join(', '))}${places.length > 5 ? ` +${places.length - 5} more` : ''}</span>`
+        : '';
       if (!hit.valid) {
         out.innerHTML = `<span class="badge badge-danger">${esc(hit.message)}</span>`;
       } else if (!hit.serviceable) {
-        out.innerHTML = `<span class="badge badge-danger">${esc(hit.rule)}: ${esc(hit.zone?.name || 'Blocked')}</span>${loc ? ` <span class="text-xs text-muted">${esc(loc)}</span>` : ''}`;
+        out.innerHTML = `<span class="badge badge-danger">${esc(hit.rule)}: ${esc(hit.zone?.name || 'Blocked')}</span>${locBase ? ` <span class="text-xs text-muted">${esc(locBase)}</span>` : ''}${areaHtml}`;
       } else {
         const label = hit.zone ? `${hit.zone.name} (${hit.rule})` : `Store Default`;
         const offline = !meta.apiOk ? ' · offline fallback' : '';
-        out.innerHTML = `<span class="badge badge-success">${esc(label)} · ${esc(fmtMoney(hit.fee))} · ${esc(hit.eta)}</span>${loc ? ` <span class="text-xs text-muted">${esc(loc)}${offline}</span>` : `<span class="text-xs text-muted">${offline}</span>`}`;
+        out.innerHTML = `<span class="badge badge-success">${esc(label)} · ${esc(fmtMoney(hit.fee))} · ${esc(hit.eta)}</span>${locBase ? ` <span class="text-xs text-muted">${esc(locBase)}${offline}</span>` : `<span class="text-xs text-muted">${offline}</span>`}${areaHtml}`;
       }
     } finally {
       btn.disabled = false; btn.textContent = 'Check';
