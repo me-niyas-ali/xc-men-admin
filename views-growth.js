@@ -370,6 +370,8 @@ export async function renderMarketing(root, { app }) {
 // ============================================================================
 // 3. HOMEPAGE CMS EDITOR (`settings/homepage`)
 // ============================================================================
+let hpTab = 'hero';
+
 export async function renderHomepage(root, { app }) {
   const { state, fmtMoney } = app;
   if (!state.cache.homepage) {
@@ -389,9 +391,13 @@ export async function renderHomepage(root, { app }) {
   }
   const hp = structuredClone(state.cache.homepage);
   const startMobilePreview = typeof window !== 'undefined' && window.innerWidth <= 640;
+  const activeAnnCount = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim()).length;
+  const activeBanCount = (hp.banners || []).filter(b => b.active !== false).length;
+  const catCount = (hp.featuredCategoryIds || []).length;
+  const secVisCount = ['trending', 'newArrivals', 'bestsellers'].filter(k => hp.sections?.[k]?.visible !== false).length;
 
   root.innerHTML = `
-    <div class="view-header">
+    <div class="view-header hp-studio-header">
       <div class="view-header-meta"><h2>Homepage Editor</h2><p>Controls <code>settings/homepage</code> — storefront reflects changes immediately without redeployment.</p></div>
       <div class="btn-row">
         <span class="draft-status-pill hidden" data-draft-indicator></span>
@@ -401,82 +407,130 @@ export async function renderHomepage(root, { app }) {
     </div>
     <div id="hp-draft-slot"></div>
 
-    <!-- Live Storefront Preview (1:1 match with XC Men Storefront) -->
-    <div class="panel mb-3">
-      <div class="panel-header">
-        <h3>${icon('eye', 15)} Live Storefront Preview</h3>
-        <div class="hp-preview-toolbar">
-          <span class="text-xs text-muted">Syncs live as you edit</span>
-          <div class="hp-vp-toggle" role="group" aria-label="Preview viewport">
-            <button type="button" class="hp-vp-btn ${!startMobilePreview ? 'active' : ''}" data-hpvp="desktop">Desktop</button>
-            <button type="button" class="hp-vp-btn ${startMobilePreview ? 'active' : ''}" data-hpvp="mobile">Mobile</button>
+    <div class="hp-studio">
+      <!-- Left Pane: Section Switcher & Compact Editor Controls -->
+      <div class="hp-studio-editor">
+        <div class="hp-sec-tabs" role="tablist" aria-label="Homepage sections">
+          <button type="button" role="tab" class="hp-sec-tab ${hpTab === 'hero' ? 'active' : ''}" data-hptab="hero">
+            <span class="hp-status-dot ${hp.hero?.active !== false ? 'on' : ''}" id="hp-tab-dot-hero"></span>Hero
+          </button>
+          <button type="button" role="tab" class="hp-sec-tab ${hpTab === 'announcements' ? 'active' : ''}" data-hptab="announcements">
+            Announcements <span class="hp-tab-cnt" id="hp-tab-cnt-ann">${activeAnnCount}</span>
+          </button>
+          <button type="button" role="tab" class="hp-sec-tab ${hpTab === 'banners' ? 'active' : ''}" data-hptab="banners">
+            Banners <span class="hp-tab-cnt" id="hp-tab-cnt-ban">${activeBanCount}</span>
+          </button>
+          <button type="button" role="tab" class="hp-sec-tab ${hpTab === 'categories' ? 'active' : ''}" data-hptab="categories">
+            Categories <span class="hp-tab-cnt" id="hp-tab-cnt-cat">${catCount}</span>
+          </button>
+          <button type="button" role="tab" class="hp-sec-tab ${hpTab === 'sections' ? 'active' : ''}" data-hptab="sections">
+            Sections <span class="hp-tab-cnt" id="hp-tab-cnt-sec">${secVisCount}/3</span>
+          </button>
+          <button type="button" role="tab" class="hp-sec-tab ${hpTab === 'all' ? 'active' : ''}" data-hptab="all">All</button>
+        </div>
+
+        <div class="hp-editor-stack ${hpTab === 'all' ? 'show-all' : ''}">
+          <div class="panel hp-sec-panel ${hpTab === 'hero' || hpTab === 'all' ? 'is-active' : ''}" data-hppanel="hero">
+            <div class="panel-header">
+              <h3>Hero Section</h3>
+              <label class="switch"><input type="checkbox" id="hp-hero-act" ${hp.hero?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
+            </div>
+            <div class="panel-body">
+              <div class="hp-form-grid">
+                <div class="field"><label>Eyebrow</label><input id="hp-h-eye" value="${esc(hp.hero?.eyebrow || '')}" /></div>
+                <div class="field"><label>Headline</label><input id="hp-h-head" value="${esc(hp.hero?.headline || '')}" /></div>
+                <div class="field hp-col-full"><label>Subheadline</label><input id="hp-h-sub" value="${esc(hp.hero?.subheadline || '')}" /></div>
+                <div class="field hp-col-full"><label>Hero Image URL</label><input id="hp-h-img" type="url" value="${esc(hp.hero?.imageUrl || '')}" /></div>
+                <div class="field"><label>CTA Text</label><input id="hp-h-ctat" value="${esc(hp.hero?.ctaText || '')}" /></div>
+                <div class="field"><label>CTA Destination</label><input id="hp-h-ctau" value="${esc(hp.hero?.ctaUrl || '')}" /></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel hp-sec-panel ${hpTab === 'announcements' || hpTab === 'all' ? 'is-active' : ''}" data-hppanel="announcements">
+            <div class="panel-header">
+              <h3>Announcement Bar</h3>
+              <button type="button" class="btn btn-sm btn-secondary" id="hp-add-ann">${icon('plus', 13)} Message</button>
+            </div>
+            <div class="panel-body">
+              <div class="hp-dur-row">
+                <div class="field hp-ann-dur-field" style="margin:0"><label>Rotation Duration (seconds)</label><input id="hp-ann-dur" type="number" min="2" value="${hp.announcementDurationSec ?? 4}" /></div>
+              </div>
+              <div id="hp-ann-list" class="hp-list-stack"></div>
+            </div>
+          </div>
+
+          <div class="panel hp-sec-panel ${hpTab === 'banners' || hpTab === 'all' ? 'is-active' : ''}" data-hppanel="banners">
+            <div class="panel-header">
+              <h3>Promotional Banners</h3>
+              <button type="button" class="btn btn-sm btn-secondary" id="hp-add-ban">${icon('plus', 13)} Add Banner</button>
+            </div>
+            <div class="panel-body">
+              <div id="hp-ban-list" class="hp-list-stack"></div>
+            </div>
+          </div>
+
+          <div class="panel hp-sec-panel ${hpTab === 'categories' || hpTab === 'all' ? 'is-active' : ''}" data-hppanel="categories">
+            <div class="panel-header">
+              <h3>Featured Categories</h3>
+              <span class="badge" id="hp-cat-badge">${catCount} selected</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table compact">
+                <thead><tr><th style="width:44px">Show</th><th>Category</th><th class="text-right">Status</th></tr></thead>
+                <tbody>
+                  ${state.cache.categories.length ? [...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name)).map(c => `<tr>
+                    <td><input type="checkbox" data-fcat="${esc(c.id)}" ${(hp.featuredCategoryIds || []).includes(c.id) ? 'checked' : ''} /></td>
+                    <td><strong>${esc(c.name)}</strong></td>
+                    <td class="text-right"><span class="badge ${c.active !== false ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span></td>
+                  </tr>`).join('') : `<tr><td colspan="3" class="text-muted text-center" style="padding:14px">Add categories first.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel hp-sec-panel ${hpTab === 'sections' || hpTab === 'all' ? 'is-active' : ''}" data-hppanel="sections">
+            <div class="panel-header">
+              <h3>Product Sections</h3>
+              <span class="badge" id="hp-sec-badge">${secVisCount}/3 visible</span>
+            </div>
+            <div class="panel-body">
+              <div class="hp-list-stack">
+                ${[['trending','Trending'],['newArrivals','New Arrivals'],['bestsellers','Bestsellers']].map(([k, lbl]) => `
+                  <div class="hp-prodsec-card">
+                    <div class="hp-prodsec-head">
+                      <strong>${lbl}</strong>
+                      <label class="switch hp-switch-sm"><input type="checkbox" data-sec-v="${k}" ${hp.sections?.[k]?.visible !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Show</span></label>
+                    </div>
+                    <div class="hp-prodsec-grid">
+                      <div class="field" style="margin:0"><label>Heading</label><input data-sec-h="${k}" value="${esc(hp.sections?.[k]?.heading || lbl)}" /></div>
+                      <div class="field" style="margin:0"><label>Limit</label><input data-sec-l="${k}" type="number" min="2" max="24" value="${hp.sections?.[k]?.limit ?? 8}" class="tabular" style="text-align:right" /></div>
+                    </div>
+                  </div>`).join('')}
+              </div>
+            </div>
           </div>
         </div>
       </div>
-      <div class="panel-body">
-        <div class="hp-preview-stage">
-          <div id="hp-live-preview" class="hp-preview-frame ${startMobilePreview ? 'is-mobile' : ''}"></div>
-        </div>
-      </div>
-    </div>
 
-    <div class="panel mb-3">
-      <div class="panel-header"><h3>Announcement Bar</h3><button class="btn btn-sm btn-secondary" id="hp-add-ann">${icon('plus', 13)} Message</button></div>
-      <div class="panel-body">
-        <div class="field hp-ann-dur-field"><label>Rotation Duration (seconds)</label><input id="hp-ann-dur" type="number" min="2" value="${hp.announcementDurationSec ?? 4}" /></div>
-        <div id="hp-ann-list"></div>
-      </div>
-    </div>
-
-    <div class="panel mb-3">
-      <div class="panel-header"><h3>Hero Section</h3><label class="switch"><input type="checkbox" id="hp-hero-act" ${hp.hero?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label></div>
-      <div class="panel-body">
-        <div class="form-grid">
-          <div class="field"><label>Eyebrow</label><input id="hp-h-eye" value="${esc(hp.hero?.eyebrow || '')}" /></div>
-          <div class="field"><label>Headline</label><input id="hp-h-head" value="${esc(hp.hero?.headline || '')}" /></div>
-          <div class="field col-span-2"><label>Subheadline</label><input id="hp-h-sub" value="${esc(hp.hero?.subheadline || '')}" /></div>
-          <div class="field col-span-2"><label>Hero Image URL</label><input id="hp-h-img" type="url" value="${esc(hp.hero?.imageUrl || '')}" /></div>
-          <div class="field"><label>CTA Text</label><input id="hp-h-ctat" value="${esc(hp.hero?.ctaText || '')}" /></div>
-          <div class="field"><label>CTA Destination</label><input id="hp-h-ctau" value="${esc(hp.hero?.ctaUrl || '')}" /></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel mb-3">
-      <div class="panel-header"><h3>Promotional Banners</h3><button class="btn btn-sm btn-secondary" id="hp-add-ban">${icon('plus', 13)} Add Banner</button></div>
-      <div class="panel-body"><div id="hp-ban-list"></div></div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-header"><h3>Featured Categories</h3></div>
-        <div class="table-wrap">
-          <table class="data-table compact">
-            <thead><tr><th style="width:44px">Show</th><th>Category</th><th class="text-right">Status</th></tr></thead>
-            <tbody>
-              ${state.cache.categories.length ? [...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name)).map(c => `<tr>
-                <td><input type="checkbox" data-fcat="${esc(c.id)}" ${(hp.featuredCategoryIds || []).includes(c.id) ? 'checked' : ''} /></td>
-                <td><strong>${esc(c.name)}</strong></td>
-                <td class="text-right"><span class="badge ${c.active !== false ? 'badge-success' : 'badge-danger'}">${c.active !== false ? 'Active' : 'Inactive'}</span></td>
-              </tr>`).join('') : `<tr><td colspan="3" class="text-muted text-center" style="padding:14px">Add categories first.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </div>
-      <div class="panel">
-        <div class="panel-header"><h3>Product Sections</h3></div>
-        <div class="table-wrap">
-          <table class="data-table compact form-table">
-            <thead><tr><th>Section</th><th>Heading</th><th class="num" style="width:76px">Limit</th><th style="width:62px">Show</th></tr></thead>
-            <tbody>
-              ${[['trending','Trending'],['newArrivals','New Arrivals'],['bestsellers','Bestsellers']].map(([k, lbl]) => `<tr>
-                <td><strong>${lbl}</strong></td>
-                <td><input data-sec-h="${k}" value="${esc(hp.sections?.[k]?.heading || lbl)}" /></td>
-                <td><input data-sec-l="${k}" type="number" min="2" max="24" value="${hp.sections?.[k]?.limit ?? 8}" style="text-align:right" /></td>
-                <td class="text-center"><input type="checkbox" data-sec-v="${k}" ${hp.sections?.[k]?.visible !== false ? 'checked' : ''} /></td>
-              </tr>`).join('')}
-            </tbody>
-          </table>
+      <!-- Right Pane: Sticky Live Storefront Preview (1:1 match with XC Men Storefront) -->
+      <div class="hp-studio-preview">
+        <div class="panel hp-preview-panel">
+          <div class="panel-header">
+            <h3>${icon('eye', 15)} Live Storefront Preview</h3>
+            <div class="hp-preview-toolbar">
+              <span class="text-xs text-muted">Syncs live as you edit</span>
+              <div class="hp-vp-toggle" role="group" aria-label="Preview viewport">
+                <button type="button" class="hp-vp-btn ${!startMobilePreview ? 'active' : ''}" data-hpvp="desktop">Desktop</button>
+                <button type="button" class="hp-vp-btn ${startMobilePreview ? 'active' : ''}" data-hpvp="mobile">Mobile</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-body hp-preview-panel-body">
+            <div class="hp-preview-stage">
+              <div id="hp-live-preview" class="hp-preview-frame ${startMobilePreview ? 'is-mobile' : ''}"></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -484,10 +538,79 @@ export async function renderHomepage(root, { app }) {
 
   let heroSlideTimer = null;
   let heroSlideIdx = 0;
+  let annSlideTimer = null;
+  let annResetTimer = null;
   let previewViewport = startMobilePreview ? 'mobile' : 'desktop';
   const clearHeroTimer = () => { if (heroSlideTimer) { clearInterval(heroSlideTimer); heroSlideTimer = null; } };
+  const clearAnnTimers = () => {
+    if (annSlideTimer) { clearTimeout(annSlideTimer); annSlideTimer = null; }
+    if (annResetTimer) { clearTimeout(annResetTimer); annResetTimer = null; }
+  };
+
+  const startPreviewAnnSlider = () => {
+    clearAnnTimers();
+    const track = root.querySelector('#hp-prev-mob-track');
+    if (!track) return;
+    const totalSlides = Number(track.dataset.count || 0);
+    const pauseDuration = Math.max(2, Number(root.querySelector('#hp-ann-dur')?.value || 4)) * 1000;
+    const slideDuration = 700;
+    let currentSlide = 0;
+    track.style.transition = 'none';
+    track.style.transform = 'translateX(0)';
+    if (previewViewport !== 'mobile' || totalSlides <= 1) return;
+
+    const nextSlide = () => {
+      if (!document.body.contains(track) || previewViewport !== 'mobile') { clearAnnTimers(); return; }
+      currentSlide++;
+      track.style.transition = `transform ${slideDuration}ms cubic-bezier(.22,.61,.36,1)`;
+      track.style.transform = `translateX(-${currentSlide * 100}%)`;
+      if (currentSlide === totalSlides) {
+        annResetTimer = setTimeout(() => {
+          track.style.transition = 'none';
+          currentSlide = 0;
+          track.style.transform = 'translateX(0)';
+        }, slideDuration);
+      }
+      annSlideTimer = setTimeout(nextSlide, pauseDuration + slideDuration);
+    };
+    annSlideTimer = setTimeout(nextSlide, pauseDuration);
+  };
 
   const catInitial = (name = '') => String(name || 'X').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase();
+
+  const syncSectionTabs = () => {
+    const stack = root.querySelector('.hp-editor-stack');
+    stack?.classList.toggle('show-all', hpTab === 'all');
+    root.querySelectorAll('[data-hptab]').forEach(btn => {
+      const active = btn.dataset.hptab === hpTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    root.querySelectorAll('[data-hppanel]').forEach(panel => {
+      panel.classList.toggle('is-active', hpTab === 'all' || panel.dataset.hppanel === hpTab);
+    });
+  };
+  root.querySelectorAll('[data-hptab]').forEach(btn => {
+    btn.onclick = () => {
+      hpTab = btn.dataset.hptab;
+      syncSectionTabs();
+    };
+  });
+
+  const syncTabBadges = () => {
+    const heroOn = root.querySelector('#hp-hero-act')?.checked !== false;
+    const annCnt = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim()).length;
+    const banCnt = (hp.banners || []).filter(b => b.active !== false).length;
+    const fcatCnt = root.querySelectorAll('[data-fcat]:checked').length;
+    const secCnt = ['trending', 'newArrivals', 'bestsellers'].filter(k => root.querySelector(`[data-sec-v="${k}"]`)?.checked !== false).length;
+    root.querySelector('#hp-tab-dot-hero')?.classList.toggle('on', heroOn);
+    const annEl = root.querySelector('#hp-tab-cnt-ann'); if (annEl) annEl.textContent = String(annCnt);
+    const banEl = root.querySelector('#hp-tab-cnt-ban'); if (banEl) banEl.textContent = String(banCnt);
+    const catEl = root.querySelector('#hp-tab-cnt-cat'); if (catEl) catEl.textContent = String(fcatCnt);
+    const secEl = root.querySelector('#hp-tab-cnt-sec'); if (secEl) secEl.textContent = `${secCnt}/3`;
+    const catBadge = root.querySelector('#hp-cat-badge'); if (catBadge) catBadge.textContent = `${fcatCnt} selected`;
+    const secBadge = root.querySelector('#hp-sec-badge'); if (secBadge) secBadge.textContent = `${secCnt}/3 visible`;
+  };
 
   root.querySelectorAll('[data-hpvp]').forEach(btn => {
     btn.onclick = () => {
@@ -495,14 +618,19 @@ export async function renderHomepage(root, { app }) {
       root.querySelectorAll('[data-hpvp]').forEach(b => b.classList.toggle('active', b.dataset.hpvp === previewViewport));
       const frame = root.querySelector('#hp-live-preview');
       frame?.classList.toggle('is-mobile', previewViewport === 'mobile');
+      const lbl = root.querySelector('#hp-prev-chrome-label');
+      if (lbl) lbl.textContent = `${app.storeName()} — Live Storefront Preview (${previewViewport === 'mobile' ? '375px Mobile' : 'Desktop'})`;
+      startPreviewAnnSlider();
     };
   });
 
   const renderPreview = () => {
     clearHeroTimer();
+    clearAnnTimers();
     const pv = root.querySelector('#hp-live-preview');
     if (!pv) return;
     pv.classList.toggle('is-mobile', previewViewport === 'mobile');
+    syncTabBadges();
 
     const activeAnns = (hp.announcements || []).filter(a => a.active !== false && String(a.text || '').trim()).map(a => String(a.text).trim());
     const heroActive = root.querySelector('#hp-hero-act').checked;
@@ -545,13 +673,24 @@ export async function renderHomepage(root, { app }) {
     });
     if (heroSlideIdx >= slides.length) heroSlideIdx = 0;
 
-    // Infinite marquee HTML matching storefront
+    // Dual Desktop infinite marquee + Mobile seamless snap-slide carousel
     const marqueeHtml = activeAnns.length ? (() => {
       const rep = [];
       while (rep.length < Math.max(4, activeAnns.length * 2)) rep.push(...activeAnns);
-      const track = [...rep, ...rep].map(t => `<span>${esc(t)}</span><span class="hp-prev-marquee-dot">·</span>`).join('');
-      return `<div class="hp-prev-marquee" title="Hover to pause marquee"><div class="hp-prev-marquee-track">${track}</div></div>`;
-    })() : `<div class="hp-prev-ann-empty">Announcement marquee hidden (no active messages)</div>`;
+      const group = rep.map(t => `<span>${esc(t)}</span><span class="hp-prev-marquee-star" aria-hidden="true">✦</span>`).join('');
+      const mobSlides = activeAnns.length > 1
+        ? [...activeAnns, activeAnns[0]].map((t, i) => `<div class="hp-prev-mob-slide"${i === activeAnns.length ? ' aria-hidden="true"' : ''}><span>${esc(t)}</span></div>`).join('')
+        : `<div class="hp-prev-mob-slide"><span>${esc(activeAnns[0])}</span></div>`;
+      return `<div class="hp-prev-marquee" title="Desktop: hover to pause · Mobile: snap-slide carousel">
+        <div class="hp-prev-marquee-track">
+          <div class="hp-prev-marquee-group">${group}</div>
+          <div class="hp-prev-marquee-group" aria-hidden="true">${group}</div>
+        </div>
+        <div class="hp-prev-mob-slider">
+          <div class="hp-prev-mob-track" id="hp-prev-mob-track" data-count="${activeAnns.length}">${mobSlides}</div>
+        </div>
+      </div>`;
+    })() : `<div class="hp-prev-ann-empty">Announcement bar hidden (no active messages)</div>`;
 
     // Product shelf sections matching storefront order
     const sectionsOrder = [['trending', 'Trending Now', 'New In'], ['bestsellers', 'Best Selling', 'Best Seller'], ['newArrivals', 'New Arrivals', 'New In']];
@@ -609,7 +748,7 @@ export async function renderHomepage(root, { app }) {
     pv.innerHTML = `
       <div class="hp-prev-chrome">
         <span class="hp-prev-dots"><span></span><span></span><span></span></span>
-        <span class="truncate">${esc(app.storeName())} — Live Storefront Preview (${previewViewport === 'mobile' ? '375px Mobile' : 'Desktop'})</span>
+        <span class="truncate" id="hp-prev-chrome-label">${esc(app.storeName())} — Live Storefront Preview (${previewViewport === 'mobile' ? '375px Mobile' : 'Desktop'})</span>
         <span>${activeAnns.length} ann · ${slides.length} slide(s) · ${featCats.length} cat(s)</span>
       </div>
 
@@ -722,6 +861,8 @@ export async function renderHomepage(root, { app }) {
       </div>
     `;
 
+    startPreviewAnnSlider();
+
     // Interactive slide controls (Hero + Banners)
     if (slides.length > 1) {
       pv.querySelector('#hp-hero-prev')?.addEventListener('click', () => { heroSlideIdx = (heroSlideIdx - 1 + slides.length) % slides.length; renderPreview(); });
@@ -743,16 +884,19 @@ export async function renderHomepage(root, { app }) {
       renderPreview();
       return;
     }
-    box.innerHTML = `<div class="table-wrap panel"><table class="data-table compact form-table">
-      <thead><tr><th>Message</th><th style="width:68px">Active</th><th style="width:44px"></th></tr></thead>
-      <tbody>
-        ${anns.map((a, i) => `<tr>
-          <td><input data-ann="${i}" value="${esc(a.text || '')}" placeholder="e.g. Free shipping above ₹1,499.00" /></td>
-          <td class="text-center"><input type="checkbox" data-ann-act="${i}" ${a.active !== false ? 'checked' : ''} /></td>
-          <td class="text-right"><button class="icon-btn sm text-danger" data-ann-del="${i}" title="Remove">×</button></td>
-        </tr>`).join('')}
-      </tbody>
-    </table></div>`;
+    box.innerHTML = anns.map((a, i) => `
+      <div class="hp-ann-card">
+        <div class="hp-ann-card-head">
+          <span class="hp-item-idx">Message ${i + 1}</span>
+          <div class="hp-ban-controls">
+            <label class="switch hp-switch-sm" style="margin-right:4px"><input type="checkbox" data-ann-act="${i}" ${a.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
+            <button type="button" class="icon-btn sm text-danger" data-ann-del="${i}" title="Remove">×</button>
+          </div>
+        </div>
+        <div class="field" style="margin:0">
+          <input data-ann="${i}" type="text" value="${esc(a.text || '')}" placeholder="e.g. Free shipping above ₹1,499.00" />
+        </div>
+      </div>`).join('');
     box.querySelectorAll('[data-ann]').forEach(el => el.oninput = () => { hp.announcements[Number(el.dataset.ann)].text = el.value; renderPreview(); });
     box.querySelectorAll('[data-ann-act]').forEach(el => el.onchange = () => { hp.announcements[Number(el.dataset.annAct)].active = el.checked; renderPreview(); });
     box.querySelectorAll('[data-ann-del]').forEach(el => el.onclick = () => { hp.announcements.splice(Number(el.dataset.annDel), 1); renderAnns(); });
@@ -769,27 +913,25 @@ export async function renderHomepage(root, { app }) {
       renderPreview();
       return;
     }
-    box.innerHTML = `<div class="table-wrap panel"><table class="data-table compact form-table">
-      <thead><tr><th style="width:46px">#</th><th style="min-width:140px">Heading</th><th style="min-width:140px">Description</th><th style="min-width:150px">Image URL</th><th style="min-width:110px">CTA</th><th style="min-width:120px">Dest URL</th><th style="width:52px">On</th><th style="width:104px">Order</th></tr></thead>
-      <tbody>
-        ${banners.map((b, i) => `<tr>
-          <td class="mono text-xs">${i + 1}</td>
-          <td><input data-ban="${i}:heading" value="${esc(b.heading || '')}" placeholder="Mid-Season Edit" /></td>
-          <td><input data-ban="${i}:description" value="${esc(b.description || '')}" placeholder="Up to 30% off" /></td>
-          <td><input data-ban="${i}:imageUrl" type="url" value="${esc(b.imageUrl || '')}" placeholder="https://..." /></td>
-          <td><input data-ban="${i}:ctaText" value="${esc(b.ctaText || '')}" placeholder="Shop Now" /></td>
-          <td><input data-ban="${i}:ctaUrl" value="${esc(b.ctaUrl || '')}" placeholder="#catalog" /></td>
-          <td class="text-center"><input type="checkbox" data-ban-act="${i}" ${b.active !== false ? 'checked' : ''} /></td>
-          <td class="text-right">
-            <div class="btn-row" style="justify-content:flex-end;gap:2px">
-              <button type="button" class="icon-btn sm" data-ban-mv="${i}:-1" ${i === 0 ? 'disabled' : ''}>↑</button>
-              <button type="button" class="icon-btn sm" data-ban-mv="${i}:1" ${i === banners.length - 1 ? 'disabled' : ''}>↓</button>
-              <button type="button" class="icon-btn sm text-danger" data-ban-del="${i}">×</button>
-            </div>
-          </td>
-        </tr>`).join('')}
-      </tbody>
-    </table></div>`;
+    box.innerHTML = banners.map((b, i) => `
+      <div class="hp-ban-card">
+        <div class="hp-ban-card-head">
+          <span class="hp-item-idx">Banner #${i + 1}</span>
+          <div class="hp-ban-controls">
+            <label class="switch hp-switch-sm" style="margin-right:6px"><input type="checkbox" data-ban-act="${i}" ${b.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>On</span></label>
+            <button type="button" class="icon-btn sm" data-ban-mv="${i}:-1" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button>
+            <button type="button" class="icon-btn sm" data-ban-mv="${i}:1" ${i === banners.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+            <button type="button" class="icon-btn sm text-danger" data-ban-del="${i}" title="Remove banner">×</button>
+          </div>
+        </div>
+        <div class="hp-form-grid">
+          <div class="field"><label>Heading</label><input data-ban="${i}:heading" value="${esc(b.heading || '')}" placeholder="Mid-Season Edit" /></div>
+          <div class="field"><label>Description</label><input data-ban="${i}:description" value="${esc(b.description || '')}" placeholder="Up to 30% off" /></div>
+          <div class="field hp-col-full"><label>Image URL</label><input data-ban="${i}:imageUrl" type="url" value="${esc(b.imageUrl || '')}" placeholder="https://..." /></div>
+          <div class="field"><label>CTA</label><input data-ban="${i}:ctaText" value="${esc(b.ctaText || '')}" placeholder="Shop Now" /></div>
+          <div class="field"><label>Dest URL</label><input data-ban="${i}:ctaUrl" value="${esc(b.ctaUrl || '')}" placeholder="#catalog" /></div>
+        </div>
+      </div>`).join('');
     box.querySelectorAll('[data-ban]').forEach(el => el.oninput = () => {
       const [idx, k] = el.dataset.ban.split(':');
       hp.banners[Number(idx)][k] = el.value;
