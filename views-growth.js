@@ -682,7 +682,7 @@ export async function renderHomepage(root, { app }) {
       const mobSlides = activeAnns.length > 1
         ? [...activeAnns, activeAnns[0]].map((t, i) => `<div class="hp-prev-mob-slide"${i === activeAnns.length ? ' aria-hidden="true"' : ''}><span>${esc(t)}</span></div>`).join('')
         : `<div class="hp-prev-mob-slide"><span>${esc(activeAnns[0])}</span></div>`;
-      return `<div class="hp-prev-marquee" title="Desktop: hover to pause · Mobile: snap-slide carousel">
+      return `<div class="hp-prev-marquee" title="Desktop: continuous marquee · Mobile: snap-slide carousel">
         <div class="hp-prev-marquee-track">
           <div class="hp-prev-marquee-group">${group}</div>
           <div class="hp-prev-marquee-group" aria-hidden="true">${group}</div>

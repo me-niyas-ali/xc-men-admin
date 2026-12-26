@@ -427,11 +427,14 @@ export async function renderActionCenter(root, { app }) {
   const ordersAll = state.cache.orders;
   const returnsAll = state.cache.returns;
   const products = state.cache.products;
+  const ticketsAll = state.cache.supportTickets || [];
 
-  const toConfirm = ordersAll.filter(o => String(o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o));
+  const cancelReqList = ordersAll.filter(o => isPendingCancelRequest(o));
+  const toConfirm = ordersAll.filter(o => String(o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o) && !isPendingCancelRequest(o));
   const upiQueue = ordersAll.filter(o => isUnverifiedUpi(o));
   const codQueue = ordersAll.filter(o => isUnpaidCod(o));
   const returnQueue = returnsAll.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status));
+  const supportQueue = ticketsAll.filter(t => ['Open', 'In Progress'].includes(t.status || 'Open'));
   const lowStockList = products.filter(p => {
     const entries = Object.entries(p.sizeStock || {});
     const total = entries.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
@@ -439,10 +442,25 @@ export async function renderActionCenter(root, { app }) {
   });
 
   const tasks = [
+    ...cancelReqList.map(o => ({
+      kind: 'cancel', priority: 'high', id: o.id, ref: o.orderNumber || o.id.slice(0, 10),
+      tag: 'Cancel Request', badge: 'badge-danger',
+      title: o.customerName || o.shippingAddress?.name || 'Customer',
+      sub: `Reason: ${o.cancellationRequest?.reason || 'No reason provided'} · ${fmtRelativeAge(o.cancellationRequest?.requestedAt || o.updatedAt || o.createdAtMs) || fmtDate(o.cancellationRequest?.requestedAt || o.createdAtMs)}`,
+      amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o
+    })),
     ...toConfirm.map(o => ({ kind: 'confirm', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'To Confirm', badge: 'badge-warning', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.shippingAddress?.city || '—'} · ${o.paymentMethod || 'COD'} · ${fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs)}`, amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o })),
     ...upiQueue.map(o => ({ kind: 'upi', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'Verify UPI', badge: 'badge-info', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.utr ? `UTR: ${o.utr}` : 'UTR not submitted'} · Confirm exact credit in bank app`, amt: fmtMoney(o.total || 0), copyVal: o.utr || o.orderNumber || o.id, order: o })),
     ...codQueue.map(o => ({ kind: 'cod', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'COD Open', badge: 'badge-accent', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.status || 'Pending'} · Collect ${fmtMoney(getCodCollectionAmount(o))}`, amt: fmtMoney(getCodCollectionAmount(o)), copyVal: o.customerPhone || o.orderNumber || o.id, order: o })),
     ...returnQueue.map(r => ({ kind: 'returns', id: r.id, ref: r.orderNumber || r.orderId || r.id.slice(0, 10), tag: 'Return (7d)', badge: 'badge-warning', title: r.customerName || 'Customer', sub: `${r.type || 'Return'} · ${r.status || 'Requested'}`, amt: r.refundAmount ? fmtMoney(r.refundAmount) : 'Inspect', copyVal: r.orderNumber || r.orderId || r.id })),
+    ...supportQueue.map(t => ({
+      kind: 'support', id: t.id, ref: `#${t.id.slice(0, 8)}`,
+      tag: t.status === 'In Progress' ? 'Support · Active' : 'Support Ticket', badge: 'badge-info',
+      title: `${t.customerName || 'Customer'} — ${t.category || 'General'}`,
+      sub: `${String(t.message || '').slice(0, 110)}${t.orderRef ? ` · Order #${t.orderRef}` : ''}`,
+      amt: fmtRelativeAge(t.createdAt || t.createdAtMs) || 'New',
+      copyVal: t.orderRef || t.customerPhone || ''
+    })),
     ...lowStockList.map(p => {
       const tot = Object.values(p.sizeStock || {}).reduce((s, q) => s + Math.max(0, Number(q || 0)), 0);
       return { kind: 'stock', id: p.id, ref: (p.styleCode || 'UNASSIGNED').toUpperCase(), tag: tot <= 0 ? 'Out of Stock' : 'Low Stock', badge: 'badge-danger', title: p.title || 'Product', sub: `${p.colour || 'Standard'} · ${fmtNum(tot)} total unit(s) left`, amt: `${fmtNum(tot)} left`, copyVal: (p.styleCode || '').toUpperCase() };
@@ -450,8 +468,9 @@ export async function renderActionCenter(root, { app }) {
   ];
 
   const tabCounts = {
-    all: tasks.length, confirm: toConfirm.length, upi: upiQueue.length,
-    cod: codQueue.length, returns: returnQueue.length, stock: lowStockList.length
+    all: tasks.length, cancel: cancelReqList.length, confirm: toConfirm.length,
+    upi: upiQueue.length, cod: codQueue.length, returns: returnQueue.length,
+    support: supportQueue.length, stock: lowStockList.length
   };
   const visible = actionState.tab === 'all' ? tasks : tasks.filter(t => t.kind === actionState.tab);
 
@@ -459,7 +478,7 @@ export async function renderActionCenter(root, { app }) {
     <div class="view-header">
       <div class="view-header-meta">
         <h2 style="font-size:24px;letter-spacing:-0.025em">Action Center</h2>
-        <p>${tasks.length ? `${tasks.length} item(s) waiting across orders, UPI, COD, returns &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
+        <p>${tasks.length ? `${tasks.length} item(s) waiting across cancellations, orders, UPI, COD, returns, support &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
       </div>
       <div class="btn-row">
         ${state.returnTo?.route === 'dashboard' ? '' : '<button type="button" class="btn btn-secondary" id="ac-back-ov">← Back to Overview</button>'}
@@ -467,16 +486,17 @@ export async function renderActionCenter(root, { app }) {
     </div>
 
     <div class="tabs">
-      ${[['all','All'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['stock','Low Stock']].map(([k, l]) =>
+      ${[['all','All'],['cancel','Cancel Requests'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['support','Support'],['stock','Low Stock']].map(([k, l]) =>
         `<button type="button" class="tab-btn ${actionState.tab === k ? 'active' : ''}" data-actab="${k}">${l} <span class="tab-count">${tabCounts[k]}</span></button>`
       ).join('')}
     </div>
 
     <div class="panel">
       ${visible.length ? visible.map(t => `
-        <div class="ox-action-row">
+        <div class="ox-action-row ${t.priority === 'high' ? 'is-high-priority' : ''}">
           <div style="min-width:0;flex:1">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px">
+              ${t.priority === 'high' ? `<span class="ox-priority-pill">High Priority</span>` : ''}
               <span class="badge ${t.badge}">${esc(t.tag)}</span>
               <span class="mono fw-700 text-xs">${esc(t.ref)}</span>
               ${t.copyVal ? `<button type="button" class="ox-copy-chip" data-ac-copy="${esc(t.copyVal)}">Copy</button>` : ''}
@@ -486,10 +506,12 @@ export async function renderActionCenter(root, { app }) {
           </div>
           <div class="btn-row" style="flex-shrink:0">
             <strong class="tabular text-sm">${esc(t.amt)}</strong>
+            ${t.kind === 'cancel' ? `<button type="button" class="btn btn-sm btn-danger" data-ac-order="${esc(t.id)}">Review Cancel</button>` : ''}
             ${t.kind === 'confirm' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-confirm="${esc(t.id)}">Confirm</button>` : ''}
             ${t.kind === 'upi' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-order="${esc(t.id)}">Verify UTR</button>` : ''}
             ${t.kind === 'cod' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-order="${esc(t.id)}">Open Order</button>` : ''}
             ${t.kind === 'returns' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-nav="returns">Review →</button>` : ''}
+            ${t.kind === 'support' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-nav="support">Reply →</button>` : ''}
             ${t.kind === 'stock' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-nav="inventory">Restock →</button>` : ''}
           </div>
         </div>`).join('') : `<div class="empty-state"><strong>All caught up!</strong><p>No pending tasks in this queue right now.</p></div>`}
@@ -525,6 +547,20 @@ const WA_TPL_SHIPPED = 'Hi {{customerName}}, your {{storeName}} order #{{orderId
 const WA_TPL_FAILED = 'Hi {{customerName}}, a delivery attempt for your {{storeName}} order #{{orderId}} could not be completed ({{reason}}). Please confirm a convenient time.';
 const WA_TPL_DELIVERED = 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} has been delivered! Thank you for shopping with us.';
 
+function isPendingCancelRequest(o) {
+  return String(o.status || '').toLowerCase() !== 'cancelled'
+    && ['requested', 'pending'].includes(String(o.cancellationRequest?.status || '').toLowerCase());
+}
+
+function effectivePaymentStatus(o) {
+  const paySt = String(o.paymentStatus || '').trim();
+  const lowPay = paySt.toLowerCase();
+  if (String(o.status || '').toLowerCase() === 'cancelled' && !o.paymentVerified && ['pending', 'awaiting verification', ''].includes(lowPay)) {
+    return 'Cancelled';
+  }
+  return paySt || (String(o.paymentMethod || '').toUpperCase() === 'UPI' ? 'Awaiting Verification' : 'Pending');
+}
+
 function isUnverifiedUpi(o) {
   return String(o.paymentMethod || '').toUpperCase() === 'UPI'
     && !o.paymentVerified
@@ -548,13 +584,14 @@ function getCodCollectionAmount(o) {
 function getOrderFlags(o) {
   const st = String(o.status || '').toLowerCase();
   const shSt = String(o.shipment?.status || '').toLowerCase();
+  const cancelReq = isPendingCancelRequest(o);
   return {
     unverifiedUpi: isUnverifiedUpi(o),
     unpaidCod: isUnpaidCod(o),
-    cancelReq: o.cancellationRequest?.status === 'pending',
+    cancelReq,
     failedAttempt: shSt === 'delivery attempt failed',
     rto: shSt === 'rto',
-    isIssue: st !== 'cancelled' && (o.cancellationRequest?.status === 'pending' || shSt === 'delivery attempt failed' || shSt === 'rto')
+    isIssue: st !== 'cancelled' && (cancelReq || shSt === 'delivery attempt failed' || shSt === 'rto')
   };
 }
 
@@ -1234,7 +1271,11 @@ export async function renderOrders(root, { app, params = {} }) {
                 <td class="text-sm">${(o.items || []).reduce((s, it) => s + Math.max(0, Number(it.quantity || 0) - Number(it.cancelledQty || 0)), 0)} unit(s)</td>
                 <td class="num fw-600">${esc(fmtMoney(o.total || 0))}${o.refundedAmount ? `<div class="text-xs text-danger">-${esc(fmtMoney(o.refundedAmount))} ref</div>` : ''}</td>
                 <td>
-                  <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+                  ${(() => {
+                    const effPay = effectivePaymentStatus(o);
+                    const payCls = o.paymentVerified ? 'badge-success' : (effPay === 'Cancelled' ? 'badge-danger' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(effPay)));
+                    return `<span class="badge ${payCls}">${esc(o.paymentMethod || 'COD')} · ${esc(effPay)}</span>`;
+                  })()}
                   ${f.unpaidCod ? `<div><span class="cod-amount-pill">Collect ${esc(fmtMoney(codAmt))}</span></div>` : ''}
                 </td>
                 <td>
@@ -1286,7 +1327,11 @@ export async function renderOrders(root, { app, params = {} }) {
             <div class="text-xs text-muted">${esc([addr.city, addr.pincode].filter(Boolean).join(' ') || o.customerPhone || addr.phone || '')}</div>
             <div class="mec-badges">
               <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
-              <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentMethod || 'COD')} · ${esc(o.paymentStatus || 'Pending')}</span>
+              ${(() => {
+                const effPay = effectivePaymentStatus(o);
+                const payCls = o.paymentVerified ? 'badge-success' : (effPay === 'Cancelled' ? 'badge-danger' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(effPay)));
+                return `<span class="badge ${payCls}">${esc(o.paymentMethod || 'COD')} · ${esc(effPay)}</span>`;
+              })()}
               ${f.unpaidCod ? `<span class="cod-amount-pill" style="margin-top:0">Collect ${esc(fmtMoney(codAmt))}</span>` : ''}
               ${f.cancelReq ? `<span class="flag-chip danger">Cancel Req</span>` : ''}
               ${f.rto ? `<span class="flag-chip danger">RTO</span>` : ''}
@@ -1408,7 +1453,11 @@ export async function renderOrders(root, { app, params = {} }) {
             <div class="mono fw-600">${esc(o.orderNumber || o.id.slice(0, 10))}</div>
             <div class="text-muted">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</div>
           </div>
-          <span class="badge ${o.paymentVerified ? 'badge-success' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(o.paymentStatus))}">${esc(o.paymentStatus || 'Pending')}</span>
+          ${(() => {
+            const effPay = effectivePaymentStatus(o);
+            const payCls = o.paymentVerified ? 'badge-success' : (effPay === 'Cancelled' ? 'badge-danger' : (o.paymentMethod === 'UPI' ? 'badge-warning' : badgeClassForStatus(effPay)));
+            return `<span class="badge ${payCls}">${esc(effPay)}</span>`;
+          })()}
         </div>
         <div class="qp-actions">
           ${canConfirm ? `<button type="button" class="btn btn-sm btn-primary" id="qp-confirm">Confirm</button>` : ''}
@@ -2079,8 +2128,19 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
       </div>
 
       ${flags.cancelReq ? `
-        <div class="alert alert-danger">
-          <strong>Customer Cancellation Request:</strong> ${esc(order.cancellationRequest.reason || 'No reason provided')}
+        <div class="alert alert-danger" style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+              <span class="ox-priority-pill">High Priority</span>
+              <strong>Customer Cancellation Request</strong>
+            </div>
+            <div>Reason: ${esc(order.cancellationRequest.reason || 'No reason provided')}</div>
+            ${order.cancellationRequest.requestedAt ? `<div class="text-xs" style="opacity:0.8;margin-top:3px">Requested ${esc(fmtDate(order.cancellationRequest.requestedAt, true))}</div>` : ''}
+          </div>
+          <div class="btn-row" style="flex-shrink:0">
+            <button type="button" class="btn btn-sm btn-danger" id="od-approve-cancel">Prepare Cancel</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="od-decline-cancel">Decline Request</button>
+          </div>
         </div>` : ''}
 
       <div class="kv-grid mb-4">
@@ -2088,7 +2148,7 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
         <div><span>Delivery Address</span>${esc([addr.line1, addr.line2, addr.city, addr.state, addr.pincode].filter(Boolean).join(', ') || '—')}</div>
         <div>
           <span>Payment</span>
-          <strong>${esc(order.paymentMethod || 'COD')}</strong> · <span class="badge ${order.paymentVerified ? 'badge-success' : badgeClassForStatus(order.paymentStatus)}">${esc(order.paymentStatus || 'Pending')}</span>
+          <strong>${esc(order.paymentMethod || 'COD')}</strong> · <span class="badge ${order.paymentVerified ? 'badge-success' : badgeClassForStatus(effectivePaymentStatus(order))}">${esc(effectivePaymentStatus(order))}</span>
           ${order.utr ? `<div class="mono text-xs mt-1">UTR: ${esc(order.utr)}</div>` : ''}
           ${unpaidCod ? `<div><span class="cod-amount-pill">COD Collect: ${esc(fmtMoney(codAmt))}</span></div>` : ''}
         </div>
@@ -2206,6 +2266,60 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
     onMount: (body) => {
       body.querySelectorAll('[data-print]').forEach(btn => {
         btn.onclick = () => app.printDocument(btn.dataset.print, order);
+      });
+
+      body.querySelector('#od-approve-cancel')?.addEventListener('click', () => {
+        const statusSel = body.querySelector('#od-status');
+        const noteEl = body.querySelector('#od-status-note');
+        if (statusSel) statusSel.value = 'Cancelled';
+        if (noteEl && !noteEl.value.trim()) {
+          noteEl.value = order.cancellationRequest?.reason || 'Approved customer cancellation request';
+        }
+        statusSel?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        noteEl?.focus();
+        app.toast('Review restock option and click "Save Status Update" to cancel.', 'info');
+      });
+
+      body.querySelector('#od-decline-cancel')?.addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        app.openModal({
+          title: `Decline Cancellation — #${order.orderNumber || order.id}`,
+          body: `<div class="field"><label>Reason / Note for declining (optional)</label><textarea id="dc-note" rows="3" placeholder="e.g. Order already packed for dispatch"></textarea></div>`,
+          footer: `<button type="button" class="btn btn-secondary" id="dc-no">Back</button><button type="button" class="btn btn-danger" id="dc-yes">Decline Request</button>`,
+          onMount: (mb, mf) => {
+            mf.querySelector('#dc-no').onclick = app.closeModal;
+            mf.querySelector('#dc-yes').onclick = (ev) => app.withBtnLoading(ev.currentTarget, async () => {
+              const declineNote = mb.querySelector('#dc-note').value.trim();
+              try {
+                const nowIso = new Date().toISOString();
+                const history = [...(order.statusHistory || []), {
+                  action: 'Cancellation Request Declined',
+                  status: st,
+                  at: nowIso,
+                  by: state.admin.email,
+                  note: declineNote || 'Request declined by admin'
+                }];
+                const nextReq = {
+                  ...(order.cancellationRequest || {}),
+                  status: 'declined',
+                  declinedAt: nowIso,
+                  declinedBy: state.admin.email,
+                  ...(declineNote ? { declineNote } : {})
+                };
+                await updateDoc(doc(db, COLLECTIONS.orders, order.id), {
+                  cancellationRequest: nextReq,
+                  statusHistory: history,
+                  updatedAt: serverTimestamp()
+                });
+                await app.log('CANCEL_REQUEST_DECLINED', 'order', order.id, declineNote || 'Customer cancellation request declined', order.cancellationRequest, nextReq);
+                await app.refresh(['orders']);
+                app.closeModal();
+                app.toast('Cancellation request declined.', 'success');
+                reopen();
+              } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+            }, 'Declining…');
+          }
+        });
       });
 
       // Next-action handlers
@@ -2400,6 +2514,9 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
           if (nextStatus === 'Cancelled') {
             updates.cancelledAt = serverTimestamp();
             updates.cancellationReason = note;
+            if (!order.paymentVerified && ['pending', 'awaiting verification', ''].includes(String(order.paymentStatus || '').toLowerCase())) {
+              updates.paymentStatus = 'Cancelled';
+            }
             if (order.cancellationRequest) updates.cancellationRequest = { ...order.cancellationRequest, status: 'approved' };
             if (shouldRestock && !order.stockRestored) {
               for (const it of activeItemsOf(order)) {
@@ -2595,7 +2712,8 @@ export async function renderPayments(root, { app }) {
             <tbody>
               ${listForTab.length ? listForTab.map(o => {
                 const isCod = String(o.paymentMethod || '').toUpperCase() === 'COD';
-                const payStatusLabel = o.paymentVerified ? (isCod ? esc(o.paymentStatus || 'Paid') : 'Verified') : esc(o.paymentStatus || (isCod ? 'Pending' : 'Awaiting Verification'));
+                const effPay = effectivePaymentStatus(o);
+                const payStatusLabel = o.paymentVerified ? (isCod ? esc(effPay || 'Paid') : 'Verified') : esc(effPay);
                 return `
                 <tr>
                   <td class="mono fw-600 clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
@@ -2604,7 +2722,7 @@ export async function renderPayments(root, { app }) {
                   <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
                   <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
                   <td>${isCod ? '<span class="text-xs text-muted">—</span>' : `<span class="mono text-xs">${esc(o.utr || '—')}</span>`}</td>
-                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${payStatusLabel}</span></td>
+                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(effPay)}">${payStatusLabel}</span></td>
                   <td class="text-right">${app.renderKebabTrigger(`${isCod ? 'cod' : 'upi'}:${o.id}`)}</td>
                 </tr>`;
               }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No payments match this filter</strong><p>Switch between All, UPI, and COD to view recorded orders.</p></div></td></tr>`}
@@ -2614,32 +2732,38 @@ export async function renderPayments(root, { app }) {
           <table class="data-table">
             <thead><tr><th>Order</th><th>Customer</th><th>Order Status</th><th class="num">COD Amount</th><th>Placed</th><th>Payment Status</th><th class="text-right" style="width:56px"></th></tr></thead>
             <tbody>
-              ${listForTab.length ? listForTab.map(o => `
+              ${listForTab.length ? listForTab.map(o => {
+                const effPay = effectivePaymentStatus(o);
+                return `
                 <tr>
                   <td class="mono fw-600 clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
                   <td>${esc(o.customerName || '—')}<div class="text-xs text-muted">${esc(o.customerPhone || '')}</div></td>
                   <td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span></td>
                   <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
                   <td class="text-sm">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</td>
-                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? esc(o.paymentStatus || 'Paid') : esc(o.paymentStatus || 'Pending')}</span></td>
+                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(effPay)}">${o.paymentVerified ? esc(effPay || 'Paid') : esc(effPay)}</span></td>
                   <td class="text-right">${app.renderKebabTrigger(`cod:${o.id}`)}</td>
-                </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>COD queue is clear</strong><p>No COD orders awaiting collection in this view.</p></div></td></tr>`}
+                </tr>`;
+              }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>COD queue is clear</strong><p>No COD orders awaiting collection in this view.</p></div></td></tr>`}
             </tbody>
           </table>
         ` : `
           <table class="data-table">
             <thead><tr><th>Order</th><th>Customer</th><th class="num">Expected UPI</th><th>UTR / Reference</th><th>Submitted</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
             <tbody>
-              ${listForTab.length ? listForTab.map(o => `
+              ${listForTab.length ? listForTab.map(o => {
+                const effPay = effectivePaymentStatus(o);
+                return `
                 <tr>
                   <td class="mono fw-600 clickable-title" data-pord="${esc(o.id)}">${esc(o.orderNumber || o.id.slice(0, 10))}</td>
                   <td>${esc(o.customerName || '—')}<div class="text-xs text-muted">${esc(o.customerPhone || '')}</div></td>
                   <td class="num fw-600">${esc(fmtMoney(o.total || 0))}</td>
                   <td class="mono">${esc(o.utr || '—')}</td>
                   <td class="text-sm">${esc(fmtDate(o.createdAt || o.createdAtMs, true))}</td>
-                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? 'Verified' : esc(o.paymentStatus || 'Awaiting Verification')}</span></td>
+                  <td><span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(effPay)}">${o.paymentVerified ? 'Verified' : esc(effPay)}</span></td>
                   <td class="text-right">${app.renderKebabTrigger(`upi:${o.id}`)}</td>
-                </tr>`).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div></td></tr>`}
+                </tr>`;
+              }).join('') : `<tr><td colspan="7"><div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div></td></tr>`}
             </tbody>
           </table>
         `}
@@ -2667,7 +2791,8 @@ export async function renderPayments(root, { app }) {
         ) : payTab === 'all' ? (
           listForTab.length ? listForTab.map(o => {
             const isCod = String(o.paymentMethod || '').toUpperCase() === 'COD';
-            const payStatusLabel = o.paymentVerified ? (isCod ? esc(o.paymentStatus || 'Paid') : 'Verified') : esc(o.paymentStatus || (isCod ? 'Pending' : 'Awaiting Verification'));
+            const effPay = effectivePaymentStatus(o);
+            const payStatusLabel = o.paymentVerified ? (isCod ? esc(effPay || 'Paid') : 'Verified') : esc(effPay);
             return `
             <div class="mobile-entity-card">
               <div class="mec-head">
@@ -2687,13 +2812,15 @@ export async function renderPayments(root, { app }) {
               <div class="mec-badges">
                 <span class="badge ${isCod ? '' : 'badge-info'}">${isCod ? 'COD' : 'UPI'}</span>
                 <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
-                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${payStatusLabel}</span>
+                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(effPay)}">${payStatusLabel}</span>
                 ${isCod ? '' : `<span class="mono text-xs text-muted">UTR: ${esc(o.utr || '—')}</span>`}
               </div>
             </div>`;
           }).join('') : `<div class="empty-state"><strong>No payments match this filter</strong><p>Switch between All, UPI, and COD to view recorded orders.</p></div>`
         ) : payTab === 'cod' ? (
-          listForTab.length ? listForTab.map(o => `
+          listForTab.length ? listForTab.map(o => {
+            const effPay = effectivePaymentStatus(o);
+            return `
             <div class="mobile-entity-card">
               <div class="mec-head">
                 <div class="mec-title-wrap">
@@ -2711,11 +2838,14 @@ export async function renderPayments(root, { app }) {
               </div>
               <div class="mec-badges">
                 <span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status || 'Pending')}</span>
-                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? esc(o.paymentStatus || 'Paid') : esc(o.paymentStatus || 'Pending')}</span>
+                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(effPay)}">${o.paymentVerified ? esc(effPay || 'Paid') : esc(effPay)}</span>
               </div>
-            </div>`).join('') : `<div class="empty-state"><strong>COD queue is clear</strong><p>No COD orders awaiting collection in this view.</p></div>`
+            </div>`;
+          }).join('') : `<div class="empty-state"><strong>COD queue is clear</strong><p>No COD orders awaiting collection in this view.</p></div>`
         ) : (
-          listForTab.length ? listForTab.map(o => `
+          listForTab.length ? listForTab.map(o => {
+            const effPay = effectivePaymentStatus(o);
+            return `
             <div class="mobile-entity-card">
               <div class="mec-head">
                 <div class="mec-title-wrap">
@@ -2732,10 +2862,11 @@ export async function renderPayments(root, { app }) {
                 <span class="text-xs text-muted">${esc(o.customerPhone || '')}</span>
               </div>
               <div class="mec-badges">
-                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(o.paymentStatus)}">${o.paymentVerified ? 'Verified' : esc(o.paymentStatus || 'Awaiting Verification')}</span>
+                <span class="badge ${o.paymentVerified ? 'badge-success' : badgeClassForStatus(effPay)}">${o.paymentVerified ? 'Verified' : esc(effPay)}</span>
                 <span class="mono text-xs text-muted">UTR: ${esc(o.utr || '—')}</span>
               </div>
-            </div>`).join('') : `<div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div>`
+            </div>`;
+          }).join('') : `<div class="empty-state"><strong>Queue is clear</strong><p>No UPI orders in this view.</p></div>`
         )}
       </div>
       ${renderPaginationBar('pay', payPg, payTab === 'refunds' ? 'refund(s)' : 'order(s)')}

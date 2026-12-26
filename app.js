@@ -363,10 +363,16 @@ function computeNavBadges() {
     !['rejected'].includes(String(o.paymentStatus || '').toLowerCase()) &&
     String(o.status || '').toLowerCase() !== 'cancelled'
   ).length;
+  const cancelRequests = state.cache.orders.filter(o =>
+    String(o.status || '').toLowerCase() !== 'cancelled' &&
+    ['requested', 'pending'].includes(String(o.cancellationRequest?.status || '').toLowerCase())
+  ).length;
   const pendingConfirm = state.cache.orders.filter(o =>
     String(o.status || 'Pending') === 'Pending' &&
-    !(String(o.paymentMethod || '').toUpperCase() === 'UPI' && !o.paymentVerified && String(o.paymentStatus || '').toLowerCase() !== 'rejected')
+    !(String(o.paymentMethod || '').toUpperCase() === 'UPI' && !o.paymentVerified && String(o.paymentStatus || '').toLowerCase() !== 'rejected') &&
+    !['requested', 'pending'].includes(String(o.cancellationRequest?.status || '').toLowerCase())
   ).length;
+  const openTickets = state.cache.supportTickets.filter(t => ['Open', 'In Progress'].includes(t.status || 'Open')).length;
   const pendingReturns = state.cache.returns.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status)).length;
   const lowStockCount = state.cache.products.filter(p => {
     const sm = p.sizeStock || {};
@@ -378,11 +384,12 @@ function computeNavBadges() {
   return {
     pendingUpi,
     pendingConfirm,
+    cancelRequests,
     pendingReturns,
     lowStockCount,
-    urgentTotal: pendingConfirm + pendingUpi + pendingReturns,
+    urgentTotal: cancelRequests + pendingConfirm + pendingUpi + pendingReturns + openTickets,
     pendingReviews: state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === 'pending').length,
-    openTickets: state.cache.supportTickets.filter(t => ['Open', 'In Progress'].includes(t.status)).length
+    openTickets
   };
 }
 
@@ -427,6 +434,20 @@ function attachLiveListeners() {
       query(collection(db, COLLECTIONS.returns), limit(150)),
       (snap) => {
         state.cache.returns = snap.docs
+          .map(d => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
+        renderSidebar();
+      },
+      () => {}
+    ));
+  }
+
+  // Real-time support ticket notifications for Action Center & sidebar badge
+  if (hasPermission(state.admin, 'support') || hasPermission(state.admin, 'dashboard')) {
+    state.unsubscribers.push(onSnapshot(
+      query(collection(db, COLLECTIONS.supportTickets), limit(150)),
+      (snap) => {
+        state.cache.supportTickets = snap.docs
           .map(d => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
         renderSidebar();
