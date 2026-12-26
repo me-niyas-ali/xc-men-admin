@@ -10,7 +10,8 @@ import {
 import {
   esc, icon, fmtNum, fmtDate, toInputDate, badgeClassForStatus,
   renderTemplate, whatsappLink, downloadCsv, bindLiveSearch, safeUrl, computeDateRange,
-  PRESET_POLICIES, compareAlphaNum, paginate, renderPaginationBar, bindPagination
+  PRESET_POLICIES, compareAlphaNum, paginate, renderPaginationBar, bindPagination,
+  INDIAN_STATES, normalizeIndianState, lookupPostalPin, matchShippingZone
 } from './utils.js';
 
 // ============================================================================
@@ -1194,14 +1195,14 @@ export async function renderShippingZones(root, { app }) {
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Shipping Zones &amp; PIN Restrictions</h2><p>Configure zone fees, free shipping thresholds, supported &amp; blocked PIN codes.</p></div>
+      <div class="view-header-meta"><h2>Shipping Zones &amp; PIN Restrictions</h2><p>Match by <strong>Blocked PIN → Exact PIN → District → State → Default</strong> (powered by India Post PIN API with offline fallback).</p></div>
       <button class="btn btn-primary" id="sz-add">${icon('plus', 15)} Add Shipping Zone</button>
     </div>
 
     <div class="panel mb-3">
       <div class="panel-body pin-test-row">
         <strong class="text-sm">Test PIN Serviceability:</strong>
-        <input id="pin-test" type="text" maxlength="10" placeholder="Enter PIN code (e.g. 682001)" />
+        <input id="pin-test" type="text" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit PIN (e.g. 682016)" />
         <button class="btn btn-sm btn-secondary" id="pin-check-btn">Check</button>
         <span id="pin-result" class="text-sm"></span>
       </div>
@@ -1210,18 +1211,29 @@ export async function renderShippingZones(root, { app }) {
     <div class="panel">
       <div class="table-wrap desktop-only-table">
         <table class="data-table">
-          <thead><tr><th>Zone Name</th><th>Supported PINs</th><th>Blocked PINs</th><th class="num">Fee</th><th class="num">Free Above</th><th>ETA</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
+          <thead><tr><th>Zone Name</th><th>States / Districts</th><th>Supported / Blocked PINs</th><th class="num">Fee</th><th class="num">Free Above</th><th>ETA</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
-            ${pagedZones.length ? pagedZones.map(z => `<tr>
+            ${pagedZones.length ? pagedZones.map(z => {
+              const statesTxt = (z.states || []).length ? `${z.states.length > 3 ? `${z.states.slice(0, 3).join(', ')} +${z.states.length - 3}` : z.states.join(', ')}` : '';
+              const distTxt = (z.districts || []).join(', ');
+              const scopeHtml = [
+                statesTxt ? `<div class="text-xs"><strong>States:</strong> ${esc(statesTxt)}</div>` : '',
+                distTxt ? `<div class="text-xs text-muted truncate" style="max-width:210px"><strong>Districts:</strong> ${esc(distTxt)}</div>` : ''
+              ].filter(Boolean).join('') || `<span class="text-xs text-muted">${(z.supportedPins || []).length ? 'Exact PINs only' : 'All India'}</span>`;
+              return `<tr>
               <td><strong>${esc(z.name)}</strong></td>
-              <td class="mono text-xs truncate" style="max-width:160px">${esc((z.supportedPins || []).join(', ') || 'All')}</td>
-              <td class="mono text-xs text-danger truncate" style="max-width:130px">${esc((z.blockedPins || []).join(', ') || 'None')}</td>
+              <td style="max-width:220px">${scopeHtml}</td>
+              <td style="max-width:170px">
+                <div class="mono text-xs truncate">${esc((z.supportedPins || []).join(', ') || '—')}</div>
+                ${(z.blockedPins || []).length ? `<div class="mono text-xs text-danger truncate">Blocked: ${esc(z.blockedPins.join(', '))}</div>` : ''}
+              </td>
               <td class="num">${esc(fmtMoney(z.shippingFee || 0))}</td>
               <td class="num">${esc(fmtMoney(z.freeThreshold || 0))}</td>
               <td class="text-sm">${esc(z.eta || '3–7 days')}</td>
               <td><span class="badge ${z.active !== false ? 'badge-success' : 'badge-danger'}">${z.active !== false ? 'Active' : 'Inactive'}</span></td>
               <td class="text-right">${app.renderKebabTrigger(`zn:${z.id}`)}</td>
-            </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No shipping zones defined</strong></div></td></tr>`}
+            </tr>`;
+            }).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No shipping zones defined</strong><p>Store defaults apply (₹99 Kerala · ₹199 outside Kerala) until you add custom zones.</p></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -1239,7 +1251,9 @@ export async function renderShippingZones(root, { app }) {
               <span>Fee: <strong>${esc(fmtMoney(z.shippingFee || 0))}</strong></span>
               <span>Free above: <strong>${esc(fmtMoney(z.freeThreshold || 0))}</strong></span>
             </div>
-            <div class="text-xs text-muted mono truncate">PINs: ${esc((z.supportedPins || []).join(', ') || 'All')}</div>
+            ${(z.states || []).length ? `<div class="text-xs truncate"><strong>States:</strong> ${esc(z.states.join(', '))}</div>` : ''}
+            ${(z.districts || []).length ? `<div class="text-xs text-muted truncate"><strong>Districts:</strong> ${esc(z.districts.join(', '))}</div>` : ''}
+            ${(z.supportedPins || []).length ? `<div class="text-xs text-muted mono truncate">PINs: ${esc(z.supportedPins.join(', '))}</div>` : ''}
             ${(z.blockedPins || []).length ? `<div class="text-xs text-danger mono truncate">Blocked: ${esc(z.blockedPins.join(', '))}</div>` : ''}
             <div class="mec-badges">
               <span class="badge ${z.active !== false ? 'badge-success' : 'badge-danger'}">${z.active !== false ? 'Active' : 'Inactive'}</span>
@@ -1251,43 +1265,104 @@ export async function renderShippingZones(root, { app }) {
   `;
   bindPagination(root, 'sz', () => szPage, (p) => { szPage = p; }, () => renderShippingZones(root, { app }));
 
-  root.querySelector('#pin-check-btn').onclick = () => {
-    const pin = root.querySelector('#pin-test').value.trim();
+  const runAdminPinCheck = async () => {
+    const pin = root.querySelector('#pin-test').value.trim().replace(/\s+/g, '');
     const out = root.querySelector('#pin-result');
-    if (!pin) return;
-    const active = zones.filter(z => z.active !== false);
-    const blocked = active.find(z => (z.blockedPins || []).includes(pin));
-    if (blocked) { out.innerHTML = `<span class="badge badge-danger">Blocked by ${esc(blocked.name)}</span>`; return; }
-    const hit = active.find(z => (z.supportedPins || []).includes(pin)) || active.find(z => !(z.supportedPins || []).length);
-    out.innerHTML = hit
-      ? `<span class="badge badge-success">Serviceable via ${esc(hit.name)} (${esc(fmtMoney(hit.shippingFee))}, ETA: ${esc(hit.eta || '3–7 days')})</span>`
-      : `<span class="badge badge-danger">Not serviceable</span>`;
+    const btn = root.querySelector('#pin-check-btn');
+    if (!/^\d{6}$/.test(pin)) { out.innerHTML = `<span class="badge badge-danger">Enter a valid 6-digit PIN</span>`; return; }
+    btn.disabled = true; btn.textContent = 'Checking…';
+    out.innerHTML = `<span class="text-xs text-muted">Looking up India Post…</span>`;
+    try {
+      const meta = await lookupPostalPin(pin);
+      const hit = matchShippingZone(pin, zones, app.state.store || {}, meta);
+      const loc = meta.valid ? `${meta.postOffice ? `${meta.postOffice}, ` : ''}${[meta.district, meta.state].filter(Boolean).join(', ')}` : '';
+      if (!hit.valid) {
+        out.innerHTML = `<span class="badge badge-danger">${esc(hit.message)}</span>`;
+      } else if (!hit.serviceable) {
+        out.innerHTML = `<span class="badge badge-danger">${esc(hit.rule)}: ${esc(hit.zone?.name || 'Blocked')}</span>${loc ? ` <span class="text-xs text-muted">${esc(loc)}</span>` : ''}`;
+      } else {
+        const label = hit.zone ? `${hit.zone.name} (${hit.rule})` : `Store Default`;
+        const offline = !meta.apiOk ? ' · offline fallback' : '';
+        out.innerHTML = `<span class="badge badge-success">${esc(label)} · ${esc(fmtMoney(hit.fee))} · ${esc(hit.eta)}</span>${loc ? ` <span class="text-xs text-muted">${esc(loc)}${offline}</span>` : `<span class="text-xs text-muted">${offline}</span>`}`;
+      }
+    } finally {
+      btn.disabled = false; btn.textContent = 'Check';
+    }
   };
+  root.querySelector('#pin-check-btn').onclick = runAdminPinCheck;
+  root.querySelector('#pin-test').onkeydown = (e) => { if (e.key === 'Enter') runAdminPinCheck(); };
 
   const openZoneModal = (z = null) => {
     const draftKey = z ? `zone:${z.id}` : 'zone:new';
+    const selectedStates = new Set((z?.states || []).map(s => normalizeIndianState(s)));
     let draftCtl = null;
     app.openModal({
       title: z ? `Edit Zone — ${z.name}` : 'Add Shipping Zone',
+      size: 'lg',
       body: `
         <div id="zn-draft-slot"></div>
         <div style="display:flex;justify-content:flex-end;margin-bottom:6px"><span class="draft-status-pill hidden" data-draft-indicator></span></div>
         <div class="form-grid">
-          <div class="field col-span-2"><label>Zone Name *</label><input id="zn-name" value="${esc(z?.name || '')}" placeholder="South India Express" /></div>
+          <div class="field col-span-2"><label>Zone Name *</label><input id="zn-name" value="${esc(z?.name || '')}" placeholder="e.g. Kerala Express / South India" /></div>
           <div class="field"><label>Shipping Fee</label><input id="zn-fee" type="number" min="0" value="${z?.shippingFee ?? 99}" /></div>
           <div class="field"><label>Free Shipping Threshold</label><input id="zn-free" type="number" min="0" value="${z?.freeThreshold ?? 1499}" /></div>
           <div class="field col-span-2"><label>Estimated Delivery Info</label><input id="zn-eta" value="${esc(z?.eta || '3–7 business days')}" /></div>
-          <div class="field col-span-2"><label>Supported PIN Codes (comma separated, blank = all)</label><textarea id="zn-sup" rows="2">${esc((z?.supportedPins || []).join(', '))}</textarea></div>
-          <div class="field col-span-2"><label>Blocked PIN Codes (comma separated)</label><textarea id="zn-blk" rows="2">${esc((z?.blockedPins || []).join(', '))}</textarea></div>
+          <div class="field col-span-2">
+            <div class="state-chip-toolbar">
+              <label style="margin:0">States / UTs <span class="text-xs text-muted" id="zn-state-cnt">(${selectedStates.size} selected)</span></label>
+              <div class="btn-row" style="gap:4px">
+                <button type="button" class="btn btn-sm btn-secondary" id="zn-st-kl">Kerala Only</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="zn-st-clr">Clear</button>
+              </div>
+            </div>
+            <div class="state-chip-grid" id="zn-states">
+              ${INDIAN_STATES.map(st => `<label class="state-chip"><input type="checkbox" data-zn-st="${esc(st)}" ${selectedStates.has(st) ? 'checked' : ''} /><span>${esc(st)}</span></label>`).join('')}
+            </div>
+            <span class="hint">Leave States, Districts, and Supported PINs blank only if this is a catch-all All-India zone.</span>
+          </div>
+          <div class="field col-span-2"><label>Districts (Optional, comma separated — e.g. Ernakulam, Thrissur)</label><input id="zn-dist" value="${esc((z?.districts || []).join(', '))}" placeholder="Ernakulam, Kozhikode" /></div>
+          <div class="field col-span-2"><label>Exact Supported PIN Codes (Optional override, comma separated)</label><textarea id="zn-sup" rows="2" placeholder="682016, 682001">${esc((z?.supportedPins || []).join(', '))}</textarea></div>
+          <div class="field col-span-2"><label>Blocked PIN Codes (Highest priority, comma separated)</label><textarea id="zn-blk" rows="2" placeholder="e.g. remote non-serviceable PINs">${esc((z?.blockedPins || []).join(', '))}</textarea></div>
         </div>
         <label class="switch"><input type="checkbox" id="zn-act" ${z?.active !== false ? 'checked' : ''} /><span class="switch-track"></span><span>Active</span></label>
       `,
       footer: `<button type="button" class="btn btn-secondary" id="zn-draft" style="margin-right:auto">${icon('save', 14)} Save Draft</button><button class="btn btn-secondary" id="zn-no">Cancel</button><button class="btn btn-primary" id="zn-yes">Save Zone</button>`,
       onMount: (mb, mf) => {
+        const readStates = () => [...mb.querySelectorAll('[data-zn-st]:checked')].map(el => el.dataset.znSt);
+        const syncStCount = () => { const el = mb.querySelector('#zn-state-cnt'); if (el) el.textContent = `(${readStates().length} selected)`; };
+        mb.querySelectorAll('[data-zn-st]').forEach(el => el.onchange = syncStCount);
+        mb.querySelector('#zn-st-kl').onclick = () => {
+          mb.querySelectorAll('[data-zn-st]').forEach(el => { el.checked = el.dataset.znSt === 'Kerala'; });
+          syncStCount();
+        };
+        mb.querySelector('#zn-st-clr').onclick = () => {
+          mb.querySelectorAll('[data-zn-st]').forEach(el => { el.checked = false; });
+          syncStCount();
+        };
         draftCtl = app.attachFormDraft(mb, {
           key: draftKey, bannerHost: mb.querySelector('#zn-draft-slot'), saveBtn: mf.querySelector('#zn-draft'),
-          getData: () => ({ name: mb.querySelector('#zn-name').value, fee: mb.querySelector('#zn-fee').value, free: mb.querySelector('#zn-free').value, eta: mb.querySelector('#zn-eta').value, sup: mb.querySelector('#zn-sup').value, blk: mb.querySelector('#zn-blk').value, act: mb.querySelector('#zn-act').checked }),
-          applyData: (d) => { mb.querySelector('#zn-name').value = d.name || ''; mb.querySelector('#zn-fee').value = d.fee ?? 99; mb.querySelector('#zn-free').value = d.free ?? 1499; mb.querySelector('#zn-eta').value = d.eta || ''; mb.querySelector('#zn-sup').value = d.sup || ''; mb.querySelector('#zn-blk').value = d.blk || ''; mb.querySelector('#zn-act').checked = d.act !== false; }
+          getData: () => ({
+            name: mb.querySelector('#zn-name').value, fee: mb.querySelector('#zn-fee').value,
+            free: mb.querySelector('#zn-free').value, eta: mb.querySelector('#zn-eta').value,
+            states: readStates(), districts: mb.querySelector('#zn-dist').value,
+            sup: mb.querySelector('#zn-sup').value, blk: mb.querySelector('#zn-blk').value,
+            act: mb.querySelector('#zn-act').checked
+          }),
+          applyData: (d) => {
+            mb.querySelector('#zn-name').value = d.name || '';
+            mb.querySelector('#zn-fee').value = d.fee ?? 99;
+            mb.querySelector('#zn-free').value = d.free ?? 1499;
+            mb.querySelector('#zn-eta').value = d.eta || '';
+            if (Array.isArray(d.states)) {
+              const set = new Set(d.states.map(s => normalizeIndianState(s)));
+              mb.querySelectorAll('[data-zn-st]').forEach(el => { el.checked = set.has(el.dataset.znSt); });
+              syncStCount();
+            }
+            mb.querySelector('#zn-dist').value = d.districts || '';
+            mb.querySelector('#zn-sup').value = d.sup || '';
+            mb.querySelector('#zn-blk').value = d.blk || '';
+            mb.querySelector('#zn-act').checked = d.act !== false;
+          }
         });
         mf.querySelector('#zn-no').onclick = app.closeModal;
         mf.querySelector('#zn-yes').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
@@ -1296,6 +1371,8 @@ export async function renderShippingZones(root, { app }) {
             name, shippingFee: Number(mb.querySelector('#zn-fee').value || 0),
             freeThreshold: Number(mb.querySelector('#zn-free').value || 0),
             eta: mb.querySelector('#zn-eta').value.trim(),
+            states: readStates(),
+            districts: mb.querySelector('#zn-dist').value.split(',').map(x => x.trim()).filter(Boolean),
             supportedPins: mb.querySelector('#zn-sup').value.split(',').map(x => x.trim()).filter(Boolean),
             blockedPins: mb.querySelector('#zn-blk').value.split(',').map(x => x.trim()).filter(Boolean),
             active: mb.querySelector('#zn-act').checked, updatedAt: serverTimestamp()

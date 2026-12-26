@@ -3878,3 +3878,27 @@ input[type="number"] {
   .hp-sec-tabs { gap: 5px; padding: 5px; }
   .hp-sec-tab { height: 28px; padding: 0 9px; font-size: 11.5px; }
 }
+
+/* ---------- Shipping Zone State Picker Chips ---------- */
+.state-chip-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 6px; flex-wrap: wrap;
+}
+.state-chip-grid {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  max-height: 152px; overflow-y: auto;
+  padding: 8px; border: 1px solid var(--border);
+  border-radius: 9px; background: var(--bg-subtle);
+}
+.state-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--border-strong); background: var(--bg-surface);
+  font-size: 11.5px; font-weight: 500; color: var(--ink-secondary);
+  cursor: pointer; user-select: none;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.state-chip input { margin: 0; accent-color: var(--ink); }
+.state-chip:has(input:checked) {
+  background: var(--ink); border-color: var(--ink); color: #fff;
+}

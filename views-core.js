@@ -12,6 +12,7 @@ import {
   renderLineChartSvg, renderBarChartSvg, renderDonutSvg, renderRankBars,
   computeDateRange, downloadCsv, bindLiveSearch, safeUrl, generateOrderId, sortSizes,
   COURIER_OPTIONS, isLocalDelivery, RETURN_WINDOW_DAYS, getReturnWindowInfo, calcShippingFeeByState,
+  lookupPostalPin, matchShippingZone,
   DEFAULT_PAGE_SIZE, compareAlphaNum, paginate, renderPaginationBar, bindPagination
 } from './utils.js';
 
@@ -1512,7 +1513,7 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         <div class="field col-span-2"><label>Address Line 1 *</label><input id="co-line1" type="text" placeholder="14 MG Road, Near Metro" /></div>
         <div class="field"><label>City *</label><input id="co-city" type="text" placeholder="Kochi" /></div>
         <div class="field"><label>State</label><input id="co-state" type="text" placeholder="Kerala" /></div>
-        <div class="field"><label>PIN Code *</label><input id="co-pin" type="text" placeholder="682016" /></div>
+        <div class="field"><label>PIN Code *</label><input id="co-pin" type="text" inputmode="numeric" maxlength="6" placeholder="682016" /><span id="co-pin-status" class="hint"></span></div>
         <div class="field"><label>Customer Notes</label><input id="co-notes" type="text" placeholder="Optional delivery note" /></div>
       </div>
 
@@ -1675,6 +1676,36 @@ function openCreateOrderModal(app, onCreated = () => {}) {
         renderItems();
       };
       mb.querySelector('#co-state').addEventListener('input', syncShippingByState);
+      let coPinSeq = 0;
+      mb.querySelector('#co-pin').addEventListener('input', async (e) => {
+        const pin = e.target.value.replace(/\D/g, '').slice(0, 6);
+        if (e.target.value !== pin) e.target.value = pin;
+        const st = mb.querySelector('#co-pin-status');
+        if (pin.length < 6) { if (st) { st.textContent = ''; st.style.color = ''; } return; }
+        const seq = ++coPinSeq;
+        if (st) { st.textContent = 'Looking up India Post…'; st.style.color = ''; }
+        const meta = await lookupPostalPin(pin);
+        if (seq !== coPinSeq) return;
+        if (meta.valid) {
+          if (meta.city) mb.querySelector('#co-city').value = meta.city;
+          if (meta.state) mb.querySelector('#co-state').value = meta.state;
+        }
+        const hit = matchShippingZone(pin, state.cache.shippingZones || [], store, meta);
+        if (!shipTouched && hit.valid && hit.serviceable) {
+          mb.querySelector('#co-ship').value = hit.fee;
+          computeTotals();
+        }
+        if (st) {
+          if (!hit.valid || !hit.serviceable) {
+            st.textContent = hit.message;
+            st.style.color = 'var(--danger)';
+          } else {
+            const loc = meta.valid ? `${meta.district || meta.city}, ${meta.state}` : 'Offline check';
+            st.textContent = `${loc} · ${hit.zone ? `${hit.zone.name} (${hit.rule})` : 'Store default'}`;
+            st.style.color = 'var(--success)';
+          }
+        }
+      });
       mb.querySelector('#co-disc').oninput = computeTotals;
       mb.querySelector('#co-ship').oninput = () => { shipTouched = true; computeTotals(); };
       mb.querySelector('#co-pay').onchange = (e) => {
