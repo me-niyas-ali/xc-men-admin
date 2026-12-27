@@ -38,7 +38,6 @@ export const state = {
     suppliers: [],
     purchaseOrders: [],
     reviews: [],
-    supportTickets: [],
     shippingZones: [],
     inventoryLogs: [],
     adminUsers: [],
@@ -279,7 +278,7 @@ export async function refreshCollections(names = null) {
   const all = names || [
     'products', 'productPrivate', 'categories', 'brands', 'orders', 'returns',
     'users', 'coupons', 'suppliers', 'purchaseOrders', 'reviews',
-    'supportTickets', 'shippingZones', 'inventoryLogs',
+    'shippingZones', 'inventoryLogs',
     'adminUsers', 'activityLogs'
   ];
 
@@ -319,12 +318,6 @@ export async function refreshCollections(names = null) {
   load('reviews', async () => {
     const list = await safeGetDocs(COLLECTIONS.reviews);
     state.cache.reviews = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
-  });
-  load('supportTickets', async () => {
-    if (hasPermission(state.admin, 'dashboard') || hasPermission(state.admin, 'orders')) {
-      const list = await safeGetDocs(COLLECTIONS.supportTickets);
-      state.cache.supportTickets = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
-    }
   });
   load('shippingZones', async () => { state.cache.shippingZones = await safeGetDocs(COLLECTIONS.shippingZones); });
   load('inventoryLogs', async () => {
@@ -367,9 +360,6 @@ function computeNavBadges() {
     String(o.status || '').toLowerCase() !== 'cancelled' &&
     ['requested', 'pending'].includes(String(o.cancellationRequest?.status || '').toLowerCase())
   ).length;
-  const openTickets = (state.cache.supportTickets || []).filter(t =>
-    !['closed', 'resolved'].includes(String(t.status || 'Open').toLowerCase())
-  ).length;
   const pendingConfirm = state.cache.orders.filter(o =>
     String(o.status || 'Pending') === 'Pending' &&
     !(String(o.paymentMethod || '').toUpperCase() === 'UPI' && !o.paymentVerified && String(o.paymentStatus || '').toLowerCase() !== 'rejected') &&
@@ -387,10 +377,9 @@ function computeNavBadges() {
     pendingUpi,
     pendingConfirm,
     cancelRequests,
-    openTickets,
     pendingReturns,
     lowStockCount,
-    urgentTotal: cancelRequests + openTickets + pendingConfirm + pendingUpi + pendingReturns,
+    urgentTotal: cancelRequests + pendingConfirm + pendingUpi + pendingReturns,
     pendingReviews: state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === 'pending').length
   };
 }
@@ -436,20 +425,6 @@ function attachLiveListeners() {
       query(collection(db, COLLECTIONS.returns), limit(150)),
       (snap) => {
         state.cache.returns = snap.docs
-          .map(d => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
-        renderSidebar();
-      },
-      () => {}
-    ));
-  }
-
-  // Real-time open support tickets pinned in Action Center until closed (no Support sidebar tab)
-  if (hasPermission(state.admin, 'dashboard') || hasPermission(state.admin, 'orders')) {
-    state.unsubscribers.push(onSnapshot(
-      query(collection(db, COLLECTIONS.supportTickets), limit(150)),
-      (snap) => {
-        state.cache.supportTickets = snap.docs
           .map(d => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
         renderSidebar();

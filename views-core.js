@@ -427,10 +427,8 @@ export async function renderActionCenter(root, { app }) {
   const ordersAll = state.cache.orders;
   const returnsAll = state.cache.returns;
   const products = state.cache.products;
-  const ticketsAll = state.cache.supportTickets || [];
 
   const cancelReqList = ordersAll.filter(o => isPendingCancelRequest(o));
-  const openTickets = ticketsAll.filter(t => !['closed', 'resolved'].includes(String(t.status || 'Open').toLowerCase()));
   const toConfirm = ordersAll.filter(o => String(o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o) && !isPendingCancelRequest(o));
   const upiQueue = ordersAll.filter(o => isUnverifiedUpi(o));
   const codQueue = ordersAll.filter(o => isUnpaidCod(o));
@@ -441,40 +439,17 @@ export async function renderActionCenter(root, { app }) {
     return total <= 0 || entries.some(([sz, q]) => Number(q || 0) <= Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5));
   });
 
-  const highPriorityTasks = [
+  const tasks = [
     ...cancelReqList.map(o => {
       const ts = o.cancellationRequest?.requestedAt || o.updatedAt || o.createdAt || o.createdAtMs;
       return {
-        kind: 'cancel', priority: 'high', sortTs: toDate(ts)?.getTime() || 0,
-        id: o.id, ref: o.orderNumber || o.id.slice(0, 10),
+        kind: 'cancel', priority: 'high', id: o.id, ref: o.orderNumber || o.id.slice(0, 10),
         tag: 'Cancel Request', badge: 'badge-danger',
         title: o.customerName || o.shippingAddress?.name || 'Customer',
         sub: `Reason: ${o.cancellationRequest?.reason || 'No reason provided'} · ${fmtRelativeAge(ts) || fmtDate(ts)}`,
         amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o
       };
     }),
-    ...openTickets.map(t => {
-      const ts = t.createdAt || t.createdAtMs;
-      const shortId = String(t.id || '').slice(0, 8).toUpperCase();
-      const wa = app.buildWhatsAppUrl(
-        t.customerPhone,
-        'ticketReply',
-        { customerName: t.customerName || 'Customer', ticketId: shortId },
-        'Hi {{customerName}}, reaching out from {{storeName}} regarding your open ticket #{{ticketId}}.'
-      );
-      return {
-        kind: 'ticket', priority: 'high', sortTs: toDate(ts)?.getTime() || 0,
-        id: t.id, ref: `#${shortId}`,
-        tag: 'Open Ticket', badge: 'badge-danger',
-        title: `${t.customerName || 'Customer'} — ${t.category || 'General'}`,
-        sub: `${t.message || 'No message'}${t.orderRef ? ` · Order #${t.orderRef}` : ''} · ${fmtRelativeAge(ts) || fmtDate(ts)}`,
-        amt: t.status || 'Open', copyVal: t.orderRef || t.customerPhone || `#${shortId}`, waUrl: wa
-      };
-    })
-  ].sort((a, b) => b.sortTs - a.sortTs);
-
-  const tasks = [
-    ...highPriorityTasks,
     ...toConfirm.map(o => ({ kind: 'confirm', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'To Confirm', badge: 'badge-warning', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.shippingAddress?.city || '—'} · ${o.paymentMethod || 'COD'} · ${fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs)}`, amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o })),
     ...upiQueue.map(o => ({ kind: 'upi', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'Verify UPI', badge: 'badge-info', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.utr ? `UTR: ${o.utr}` : 'UTR not submitted'} · Confirm exact credit in bank app`, amt: fmtMoney(o.total || 0), copyVal: o.utr || o.orderNumber || o.id, order: o })),
     ...codQueue.map(o => ({ kind: 'cod', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'COD Open', badge: 'badge-accent', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.status || 'Pending'} · Collect ${fmtMoney(getCodCollectionAmount(o))}`, amt: fmtMoney(getCodCollectionAmount(o)), copyVal: o.customerPhone || o.orderNumber || o.id, order: o })),
@@ -486,9 +461,9 @@ export async function renderActionCenter(root, { app }) {
   ];
 
   const tabCounts = {
-    all: tasks.length, cancel: cancelReqList.length, ticket: openTickets.length,
-    confirm: toConfirm.length, upi: upiQueue.length, cod: codQueue.length,
-    returns: returnQueue.length, stock: lowStockList.length
+    all: tasks.length, cancel: cancelReqList.length, confirm: toConfirm.length,
+    upi: upiQueue.length, cod: codQueue.length, returns: returnQueue.length,
+    stock: lowStockList.length
   };
   const visible = actionState.tab === 'all' ? tasks : tasks.filter(t => t.kind === actionState.tab);
 
@@ -496,7 +471,7 @@ export async function renderActionCenter(root, { app }) {
     <div class="view-header">
       <div class="view-header-meta">
         <h2 style="font-size:24px;letter-spacing:-0.025em">Action Center</h2>
-        <p>${tasks.length ? `${tasks.length} item(s) waiting across cancel requests, open tickets, orders, UPI, COD, returns &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
+        <p>${tasks.length ? `${tasks.length} item(s) waiting across cancel requests, orders, UPI, COD, returns &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
       </div>
       <div class="btn-row">
         ${state.returnTo?.route === 'dashboard' ? '' : '<button type="button" class="btn btn-secondary" id="ac-back-ov">← Back to Overview</button>'}
@@ -504,7 +479,7 @@ export async function renderActionCenter(root, { app }) {
     </div>
 
     <div class="tabs">
-      ${[['all','All'],['cancel','Cancel Requests'],['ticket','Support Tickets'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['stock','Low Stock']].map(([k, l]) =>
+      ${[['all','All'],['cancel','Cancel Requests'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['stock','Low Stock']].map(([k, l]) =>
         `<button type="button" class="tab-btn ${actionState.tab === k ? 'active' : ''}" data-actab="${k}">${l} <span class="tab-count">${tabCounts[k]}</span></button>`
       ).join('')}
     </div>
@@ -525,7 +500,6 @@ export async function renderActionCenter(root, { app }) {
           <div class="btn-row" style="flex-shrink:0">
             <strong class="tabular text-sm">${esc(t.amt)}</strong>
             ${t.kind === 'cancel' ? `<button type="button" class="btn btn-sm btn-danger" data-ac-order="${esc(t.id)}">Review Cancel</button>` : ''}
-            ${t.kind === 'ticket' ? `${t.waUrl ? `<a class="btn btn-sm btn-secondary" href="${esc(t.waUrl)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button type="button" class="btn btn-sm btn-danger" data-ac-close-ticket="${esc(t.id)}">Close Ticket</button>` : ''}
             ${t.kind === 'confirm' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-confirm="${esc(t.id)}">Confirm</button>` : ''}
             ${t.kind === 'upi' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-order="${esc(t.id)}">Verify UTR</button>` : ''}
             ${t.kind === 'cod' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-order="${esc(t.id)}">Open Order</button>` : ''}
@@ -541,32 +515,6 @@ export async function renderActionCenter(root, { app }) {
   root.querySelectorAll('[data-ac-copy]').forEach(b => b.onclick = async () => {
     try { await navigator.clipboard.writeText(b.dataset.acCopy); app.toast(`Copied ${b.dataset.acCopy}`, 'success'); }
     catch { app.toast('Copy unavailable in this browser.', 'warning'); }
-  });
-  root.querySelectorAll('[data-ac-close-ticket]').forEach(b => b.onclick = async () => {
-    const t = openTickets.find(x => x.id === b.dataset.acCloseTicket);
-    if (!t) return;
-    const shortId = String(t.id || '').slice(0, 8).toUpperCase();
-    const ok = await app.confirmDialog({
-      title: `Close Ticket #${shortId}?`,
-      message: 'This marks the ticket Closed and removes it from both Action Center and the storefront Open Tickets list.',
-      confirmText: 'Close Ticket',
-      danger: true
-    });
-    if (!ok) return;
-    app.withBtnLoading(b, async () => {
-      try {
-        await updateDoc(doc(db, COLLECTIONS.supportTickets, t.id), {
-          status: 'Closed',
-          closedAt: serverTimestamp(),
-          closedBy: state.admin.email,
-          updatedAt: serverTimestamp()
-        });
-        await app.log('TICKET_CLOSED', 'support_ticket', t.id, `Closed ticket #${shortId} (${t.customerName || 'Customer'})`, { status: t.status || 'Open' }, { status: 'Closed' });
-        await app.refresh(['supportTickets']);
-        app.toast(`Ticket #${shortId} closed.`, 'success');
-        renderActionCenter(root, { app });
-      } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
-    }, 'Closing…');
   });
   root.querySelectorAll('[data-ac-confirm]').forEach(b => b.onclick = () => app.withBtnLoading(b, async () => {
     const o = ordersAll.find(x => x.id === b.dataset.acConfirm);
@@ -3528,60 +3476,208 @@ export async function renderReturns(root, { app }) {
 }
 
 // ============================================================================
-// 6. CUSTOMER MANAGEMENT (Kebab + Loading states)
+// 6. CUSTOMER MANAGEMENT (Full Details + Top Buyers + Kebab + Loading states)
 // ============================================================================
 let custSearch = '';
 let custPage = 1;
 
 export async function renderCustomers(root, { app }) {
   const { state, fmtMoney } = app;
-  const orderByUser = {};
-  state.cache.orders.forEach(o => {
-    const key = o.userId || o.customerEmail || o.customerPhone;
-    if (!key) return;
-    if (!orderByUser[key]) orderByUser[key] = [];
-    orderByUser[key].push(o);
+  const digitsOf = (v) => String(v || '').replace(/\D/g, '').slice(-10);
+  const fmtAddr = (a) => {
+    if (!a || typeof a !== 'object') return '';
+    return [a.line1, a.line2, a.area, a.city, a.state, a.pincode].filter(Boolean).join(', ');
+  };
+
+  const allOrders = [...(state.cache.orders || [])].sort(
+    (a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0)
+  );
+  const allReturns = state.cache.returns || [];
+
+  const allCustomers = (state.cache.users || []).map(u => {
+    const emailLow = String(u.email || '').trim().toLowerCase();
+    const userDigits = digitsOf(u.phone);
+    const seenIds = new Set();
+    const myOrders = allOrders.filter(o => {
+      if (seenIds.has(o.id)) return false;
+      const oEmail = String(o.customerEmail || '').trim().toLowerCase();
+      const oDigits = digitsOf(o.customerPhone || o.shippingAddress?.phone);
+      const hit = (o.userId && o.userId === u.id)
+        || (emailLow && oEmail && oEmail === emailLow)
+        || (userDigits && userDigits.length === 10 && oDigits === userDigits);
+      if (hit) seenIds.add(o.id);
+      return hit;
+    });
+
+    const valid = myOrders.filter(o => String(o.status || '').toLowerCase() !== 'cancelled');
+    const cancelledCount = myOrders.length - valid.length;
+    const spent = valid.reduce((s, o) => s + Number(o.total || 0), 0);
+    const aov = valid.length ? spent / valid.length : 0;
+    const lastOrder = myOrders[0] || null;
+    const lastOrderDate = lastOrder ? getOrderDate(lastOrder) : null;
+    const myReturns = allReturns.filter(r => r.userId === u.id || seenIds.has(r.orderId));
+    const savedAddrs = Array.isArray(u.addresses) ? u.addresses.filter(Boolean) : [];
+    const primaryAddr = savedAddrs[0] || lastOrder?.shippingAddress || null;
+    const primaryAddrText = fmtAddr(primaryAddr);
+    const resolvedPhone = String(u.phone || primaryAddr?.phone || lastOrder?.customerPhone || lastOrder?.shippingAddress?.phone || '').trim();
+    const name = String(u.name || u.displayName || lastOrder?.customerName || 'Customer').trim() || 'Customer';
+    const cityPin = [primaryAddr?.city, primaryAddr?.state, primaryAddr?.pincode].filter(Boolean).join(', ');
+    const wishlistCount = Array.isArray(u.wishlist) ? u.wishlist.length : 0;
+
+    return {
+      ...u,
+      resolvedName: name,
+      resolvedPhone,
+      savedAddrs,
+      primaryAddr,
+      primaryAddrText,
+      cityPin,
+      computedOrders: myOrders.length,
+      validOrders: valid.length,
+      cancelledCount,
+      computedSpent: spent,
+      computedAov: aov,
+      lastOrder,
+      lastOrderDate,
+      myOrders,
+      myReturns,
+      wishlistCount
+    };
   });
 
-  const rows = state.cache.users.map(u => {
-    const myOrders = orderByUser[u.id] || orderByUser[u.email] || orderByUser[u.phone] || [];
-    const valid = myOrders.filter(o => o.status !== 'Cancelled');
-    const spent = valid.reduce((s, o) => s + Number(o.total || 0), 0);
-    const last = myOrders[0] ? getOrderDate(myOrders[0]) : null;
-    return { ...u, computedOrders: myOrders.length, computedSpent: spent, lastOrderDate: last, myOrders };
-  }).filter(u => {
-    const q = custSearch.trim().toLowerCase();
-    if (!q) return true;
-    return [u.name, u.displayName, u.email, u.phone].join(' ').toLowerCase().includes(q);
-  }).sort((a, b) => compareAlphaNum(a.name || a.displayName || a.email || '', b.name || b.displayName || b.email || ''));
+  const totalCustomerSpend = allCustomers.reduce((s, c) => s + c.computedSpent, 0);
+
+  // Top 10 purchasing customers (non-cancelled spend > 0)
+  const topBuyers = [...allCustomers]
+    .filter(c => c.computedSpent > 0 || c.validOrders > 0)
+    .sort((a, b) => b.computedSpent - a.computedSpent || b.validOrders - a.validOrders || compareAlphaNum(a.resolvedName, b.resolvedName))
+    .slice(0, 10);
+
+  // Full directory (filtered + sorted A–Z + 12/page pagination)
+  const q = custSearch.trim().toLowerCase();
+  const rows = allCustomers
+    .filter(u => {
+      if (!q) return true;
+      const addrBlob = u.savedAddrs.map(fmtAddr).join(' ');
+      return [u.resolvedName, u.email, u.resolvedPhone, u.primaryAddrText, addrBlob, u.adminNotes, u.id].join(' ').toLowerCase().includes(q);
+    })
+    .sort((a, b) => compareAlphaNum(a.resolvedName || a.email || '', b.resolvedName || b.email || ''));
   const custPg = paginate(rows, custPage);
   custPage = custPg.page;
   const pagedCusts = custPg.rows;
 
+  const renderCustKebab = (id) => app.renderKebabTrigger(`cust:${id}`, 'Customer actions');
+
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Customers</h2><p>${rows.length} customer profile(s) · Authentication credentials are never exposed or editable here.</p></div>
+      <div class="view-header-meta"><h2>Customers</h2><p>${allCustomers.length} customer profile(s) · Authentication credentials are never exposed or editable here.</p></div>
       <div class="btn-row"><button class="btn btn-secondary" id="cust-export">${icon('download', 15)} Export CSV</button></div>
     </div>
-    <div class="panel">
-      <div class="toolbar">
-        <div class="search-field">${icon('search', 14)}<input id="cust-search" type="search" placeholder="Name, email, or phone…" value="${esc(custSearch)}" /></div>
+
+    <!-- Top Purchasing Customers -->
+    <div class="panel mb-4">
+      <div class="panel-header">
+        <div>
+          <h3>Top Purchasing Customers</h3>
+          <p class="text-xs text-muted" style="margin:2px 0 0">Ranked by non-cancelled lifetime spend (top 10).</p>
+        </div>
+        <span class="badge badge-info">${topBuyers.length} buyer(s)</span>
       </div>
       <div class="table-wrap desktop-only-table">
         <table class="data-table">
-          <thead><tr><th>Customer</th><th>Phone</th><th>Registered</th><th class="num">Orders</th><th class="num">Total Spend</th><th>Last Order</th><th>Status</th><th class="text-right" style="width:56px"></th></tr></thead>
+          <thead><tr><th style="width:52px">Rank</th><th>Customer</th><th>Phone / Email</th><th>Location</th><th class="num">Orders</th><th class="num">Avg Order</th><th class="num">Total Spend</th><th class="num">Share</th><th>Last Order</th><th class="text-right" style="width:56px"></th></tr></thead>
+          <tbody>
+            ${topBuyers.length ? topBuyers.map((u, idx) => {
+              const share = totalCustomerSpend > 0 ? (u.computedSpent / totalCustomerSpend) * 100 : 0;
+              return `
+              <tr>
+                <td class="mono fw-700">#${idx + 1}</td>
+                <td><strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.resolvedName)}</strong><div class="text-xs text-muted mono">${esc(u.id.slice(0, 10))}</div></td>
+                <td class="text-sm"><div>${esc(u.resolvedPhone || '—')}</div><div class="text-xs text-muted">${esc(u.email || '—')}</div></td>
+                <td class="text-sm" style="max-width:200px"><div class="truncate" title="${esc(u.primaryAddrText)}">${esc(u.cityPin || '—')}</div></td>
+                <td class="num">${u.validOrders}${u.cancelledCount ? `<div class="text-xs text-muted">${u.cancelledCount} cancelled</div>` : ''}</td>
+                <td class="num">${esc(fmtMoney(u.computedAov))}</td>
+                <td class="num fw-700">${esc(fmtMoney(u.computedSpent))}</td>
+                <td class="num text-xs text-muted">${share.toFixed(1)}%</td>
+                <td class="text-sm">${esc(fmtDate(u.lastOrderDate))}${u.lastOrder?.orderNumber ? `<div class="mono text-xs text-muted">${esc(u.lastOrder.orderNumber)}</div>` : ''}</td>
+                <td class="text-right">${renderCustKebab(u.id)}</td>
+              </tr>`;
+            }).join('') : `<tr><td colspan="10"><div class="empty-state"><strong>No purchasing customers yet</strong><p>Customers with non-cancelled orders will be ranked here.</p></div></td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      <div class="mobile-card-list">
+        ${topBuyers.length ? topBuyers.map((u, idx) => {
+          const share = totalCustomerSpend > 0 ? (u.computedSpent / totalCustomerSpend) * 100 : 0;
+          return `
+          <div class="mobile-entity-card">
+            <div class="mec-head">
+              <div class="mec-title-wrap">
+                <strong class="clickable-title" data-cust="${esc(u.id)}"><span class="mono text-muted">#${idx + 1}</span> ${esc(u.resolvedName)}</strong>
+                <span class="text-xs text-muted truncate">${esc(u.resolvedPhone || 'No phone')} · ${esc(u.email || '—')}</span>
+              </div>
+              <div class="mec-head-right">${renderCustKebab(u.id)}</div>
+            </div>
+            <div class="mec-meta-row">
+              <span class="text-xs text-muted truncate">${esc(u.cityPin || 'No location')}</span>
+              <strong class="tabular text-sm">${esc(fmtMoney(u.computedSpent))}</strong>
+            </div>
+            <div class="mec-badges">
+              <span class="badge">${u.validOrders} order(s)</span>
+              <span class="badge">Avg ${esc(fmtMoney(u.computedAov))}</span>
+              <span class="text-xs text-muted">${share.toFixed(1)}% share</span>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty-state"><strong>No purchasing customers yet</strong></div>`}
+      </div>
+    </div>
+
+    <!-- All Customers (Full Details) -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h3>All Customers</h3>
+          <p class="text-xs text-muted" style="margin:2px 0 0">${rows.length} matching profile(s) · Full contact, address, order, return, spend &amp; notes details.</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="search-field">${icon('search', 14)}<input id="cust-search" type="search" placeholder="Name, email, phone, address, PIN or notes…" value="${esc(custSearch)}" /></div>
+      </div>
+      <div class="table-wrap desktop-only-table">
+        <table class="data-table">
+          <thead><tr><th>Customer</th><th>Phone / Email</th><th>Primary Address</th><th>Registered</th><th class="num">Orders / Returns</th><th class="num">Total Spend / Avg</th><th>Last Order</th><th>Status / Notes</th><th class="text-right" style="width:56px"></th></tr></thead>
           <tbody>
             ${pagedCusts.length ? pagedCusts.map(u => `
               <tr>
-                <td><strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.name || u.displayName || 'Customer')}</strong><div class="text-xs text-muted">${esc(u.email || '—')}</div></td>
-                <td>${esc(u.phone || '—')}</td>
+                <td style="min-width:150px">
+                  <strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.resolvedName)}</strong>
+                  <div class="text-xs text-muted mono">${esc(u.id.slice(0, 12))}</div>
+                  ${u.wishlistCount ? `<div class="text-xs text-muted">${u.wishlistCount} saved item(s)</div>` : ''}
+                </td>
+                <td class="text-sm" style="min-width:160px">
+                  <div>${esc(u.resolvedPhone || '—')}</div>
+                  <div class="text-xs text-muted">${esc(u.email || '—')}</div>
+                </td>
+                <td class="text-sm" style="max-width:240px">
+                  <div class="clamp-2" title="${esc(u.primaryAddrText)}">${esc(u.primaryAddrText || '—')}</div>
+                  ${u.savedAddrs.length > 1 ? `<div class="text-xs text-muted">+${u.savedAddrs.length - 1} more saved</div>` : ''}
+                </td>
                 <td class="text-sm">${esc(fmtDate(u.createdAt || u.createdAtMs))}</td>
-                <td class="num">${u.computedOrders}</td>
-                <td class="num fw-600">${esc(fmtMoney(u.computedSpent))}</td>
-                <td class="text-sm">${esc(fmtDate(u.lastOrderDate))}</td>
-                <td><span class="badge ${u.status === 'blocked' ? 'badge-danger' : 'badge-success'}">${esc(u.status || 'Active')}</span></td>
-                <td class="text-right">${app.renderKebabTrigger(`cust:${u.id}`)}</td>
-              </tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>No customers found</strong></div></td></tr>`}
+                <td class="num">
+                  <div>${u.computedOrders} order(s)</div>
+                  <div class="text-xs text-muted">${u.validOrders} active${u.cancelledCount ? ` · ${u.cancelledCount} canc.` : ''}${u.myReturns.length ? ` · ${u.myReturns.length} ret.` : ''}</div>
+                </td>
+                <td class="num">
+                  <div class="fw-600">${esc(fmtMoney(u.computedSpent))}</div>
+                  <div class="text-xs text-muted">Avg ${esc(fmtMoney(u.computedAov))}</div>
+                </td>
+                <td class="text-sm">${esc(fmtDate(u.lastOrderDate))}${u.lastOrder?.orderNumber ? `<div class="mono text-xs text-muted">${esc(u.lastOrder.orderNumber)}</div>` : ''}</td>
+                <td style="max-width:180px">
+                  <span class="badge ${u.status === 'blocked' ? 'badge-danger' : 'badge-success'}">${esc(u.status || 'Active')}</span>
+                  ${u.adminNotes ? `<div class="text-xs text-muted clamp-2 mt-1" title="${esc(u.adminNotes)}">${esc(u.adminNotes)}</div>` : ''}
+                </td>
+                <td class="text-right">${renderCustKebab(u.id)}</td>
+              </tr>`).join('') : `<tr><td colspan="9"><div class="empty-state"><strong>No customers found</strong></div></td></tr>`}
           </tbody>
         </table>
       </div>
@@ -3590,20 +3686,24 @@ export async function renderCustomers(root, { app }) {
           <div class="mobile-entity-card">
             <div class="mec-head">
               <div class="mec-title-wrap">
-                <strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.name || u.displayName || 'Customer')}</strong>
+                <strong class="clickable-title" data-cust="${esc(u.id)}">${esc(u.resolvedName)}</strong>
                 <span class="text-xs text-muted truncate">${esc(u.email || '—')}</span>
               </div>
-              <div class="mec-head-right">${app.renderKebabTrigger(`cust:${u.id}`)}</div>
+              <div class="mec-head-right">${renderCustKebab(u.id)}</div>
             </div>
             <div class="mec-meta-row">
-              <span class="text-xs text-muted">${esc(u.phone || 'No phone')}</span>
+              <span class="text-xs text-muted">${esc(u.resolvedPhone || 'No phone')}</span>
               <strong class="tabular text-sm">${esc(fmtMoney(u.computedSpent))}</strong>
             </div>
+            ${u.primaryAddrText ? `<div class="text-xs text-muted">${esc(u.primaryAddrText)}${u.savedAddrs.length > 1 ? ` (+${u.savedAddrs.length - 1} more)` : ''}</div>` : ''}
             <div class="mec-badges">
               <span class="badge ${u.status === 'blocked' ? 'badge-danger' : 'badge-success'}">${esc(u.status || 'Active')}</span>
               <span class="badge">${u.computedOrders} order(s)</span>
-              <span class="text-xs text-muted">Last: ${esc(fmtDate(u.lastOrderDate))}</span>
+              ${u.cancelledCount ? `<span class="badge badge-danger">${u.cancelledCount} cancelled</span>` : ''}
+              ${u.myReturns.length ? `<span class="badge badge-warning">${u.myReturns.length} return(s)</span>` : ''}
+              <span class="text-xs text-muted">Avg ${esc(fmtMoney(u.computedAov))} · Joined ${esc(fmtDate(u.createdAt || u.createdAtMs))}</span>
             </div>
+            ${u.adminNotes ? `<div class="text-xs text-muted">Note: ${esc(u.adminNotes)}</div>` : ''}
           </div>`).join('') : `<div class="empty-state"><strong>No customers found</strong></div>`}
       </div>
       ${renderPaginationBar('cust', custPg, 'customer(s)')}
@@ -3613,29 +3713,67 @@ export async function renderCustomers(root, { app }) {
   bindLiveSearch(root, 'cust-search', { onSearch: (v) => { custSearch = v; custPage = 1; return renderCustomers(root, { app }); } });
   bindPagination(root, 'cust', () => custPage, (p) => { custPage = p; }, () => renderCustomers(root, { app }));
   root.querySelector('#cust-export').onclick = () => {
-    downloadCsv('xcmen-customers', ['id', 'name', 'email', 'phone', 'orders', 'totalSpent', 'status'],
-      rows.map(u => ({ id: u.id, name: u.name || u.displayName || '', email: u.email || '', phone: u.phone || '', orders: u.computedOrders, totalSpent: u.computedSpent, status: u.status || 'Active' })));
+    downloadCsv(
+      'xcmen-customers',
+      ['id', 'name', 'email', 'phone', 'primaryAddress', 'city', 'state', 'pincode', 'registered', 'totalOrders', 'activeOrders', 'cancelledOrders', 'returns', 'totalSpent', 'avgOrderValue', 'lastOrderDate', 'status', 'adminNotes'],
+      rows.map(u => ({
+        id: u.id,
+        name: u.resolvedName,
+        email: u.email || '',
+        phone: u.resolvedPhone,
+        primaryAddress: u.primaryAddrText,
+        city: u.primaryAddr?.city || '',
+        state: u.primaryAddr?.state || '',
+        pincode: u.primaryAddr?.pincode || '',
+        registered: fmtDate(u.createdAt || u.createdAtMs),
+        totalOrders: u.computedOrders,
+        activeOrders: u.validOrders,
+        cancelledOrders: u.cancelledCount,
+        returns: u.myReturns.length,
+        totalSpent: u.computedSpent.toFixed(2),
+        avgOrderValue: u.computedAov.toFixed(2),
+        lastOrderDate: fmtDate(u.lastOrderDate),
+        status: u.status || 'Active',
+        adminNotes: u.adminNotes || ''
+      }))
+    );
     app.toast('Customer directory exported (no auth secrets).', 'success');
   };
 
   const openCustDrawer = (u) => {
-    const userReturns = state.cache.returns.filter(r => r.userId === u.id);
+    if (!u) return;
+    const wa = u.resolvedPhone
+      ? app.buildWhatsAppUrl(u.resolvedPhone, 'customerContact', { customerName: u.resolvedName }, 'Hi {{customerName}}, reaching out from {{storeName}}.')
+      : '';
     app.openDrawer({
-      title: u.name || u.displayName || 'Customer Profile',
-      subtitle: u.email || u.phone || u.id,
+      title: u.resolvedName,
+      subtitle: `${u.email || '—'} · ${u.resolvedPhone || 'No phone'}`,
       body: `
-        <div class="kv-grid mb-4">
-          <div><span>Total Orders</span><strong>${u.computedOrders}</strong></div>
-          <div><span>Lifetime Spend</span><strong>${esc(fmtMoney(u.computedSpent))}</strong></div>
-          <div><span>Phone</span>${esc(u.phone || '—')}</div>
-          <div><span>Registered</span>${esc(fmtDate(u.createdAt || u.createdAtMs))}</div>
+        <div class="btn-row mb-3">
+          ${wa ? `<a class="btn btn-sm btn-primary" href="${esc(wa)}" target="_blank" rel="noopener">${icon('message', 14)} WhatsApp Message</a>` : `<button type="button" class="btn btn-sm btn-secondary" disabled>WhatsApp (No phone)</button>`}
+          ${u.email ? `<a class="btn btn-sm btn-secondary" href="mailto:${esc(u.email)}">Email Customer</a>` : ''}
         </div>
+        <div class="kv-grid mb-4">
+          <div><span>Total Orders</span><strong>${u.computedOrders}</strong><div class="text-xs text-muted">${u.validOrders} active · ${u.cancelledCount} cancelled</div></div>
+          <div><span>Lifetime Spend</span><strong>${esc(fmtMoney(u.computedSpent))}</strong><div class="text-xs text-muted">Avg ${esc(fmtMoney(u.computedAov))}</div></div>
+          <div><span>Phone</span>${esc(u.resolvedPhone || '—')}</div>
+          <div><span>Registered</span>${esc(fmtDate(u.createdAt || u.createdAtMs))}</div>
+          <div><span>Returns</span>${u.myReturns.length}</div>
+          <div><span>Wishlist</span>${u.wishlistCount} item(s)</div>
+        </div>
+        <h3 style="margin:0 0 8px;font-size:13.5px">Saved Addresses (${u.savedAddrs.length})</h3>
+        ${u.savedAddrs.length ? `<div class="mb-4" style="display:grid;gap:8px">${u.savedAddrs.map(a => `
+          <div class="panel" style="padding:10px 12px;font-size:12.5px">
+            <strong>${esc(a.name || u.resolvedName)}</strong>${a.phone ? ` · <span class="text-muted">${esc(a.phone)}</span>` : ''}
+            <div class="text-muted mt-1">${esc(fmtAddr(a) || '—')}</div>
+          </div>`).join('')}</div>`
+          : (u.primaryAddrText ? `<div class="panel mb-4" style="padding:10px 12px;font-size:12.5px"><span class="text-xs text-muted">From latest order:</span><div>${esc(u.primaryAddrText)}</div></div>` : `<p class="text-sm text-muted mb-4">No addresses recorded.</p>`)}
         <div class="field"><label>Internal Admin Notes</label><textarea id="cu-notes" rows="2">${esc(u.adminNotes || '')}</textarea></div>
         <button class="btn btn-secondary btn-sm mb-4" id="cu-save-note">Save Note</button>
         <h3 style="margin:0 0 8px;font-size:13.5px">Order History (${u.myOrders.length})</h3>
         ${u.myOrders.length ? `<div class="panel mb-4"><table class="data-table compact"><tbody>${u.myOrders.slice(0, 12).map(o => `<tr><td class="mono">${esc(o.orderNumber || o.id.slice(0,8))}</td><td>${esc(fmtDate(o.createdAt || o.createdAtMs))}</td><td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status)}</span></td><td class="num">${esc(fmtMoney(o.total))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-muted mb-4">No orders placed yet.</p>`}
-        <h3 style="margin:0 0 8px;font-size:13.5px">Returns (${userReturns.length})</h3>
-        <p class="text-xs text-muted">Saved addresses count: ${(u.addresses || []).length}</p>
+        <h3 style="margin:0 0 8px;font-size:13.5px">Returns (${u.myReturns.length})</h3>
+        ${u.myReturns.length ? `<div class="panel"><table class="data-table compact"><tbody>${u.myReturns.map(r => `<tr><td class="mono">${esc(r.orderNumber || r.orderId || '—')}</td><td>${esc(r.type || 'Return')}</td><td><span class="badge ${badgeClassForStatus(r.status)}">${esc(r.status || 'Requested')}</span></td></tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-muted">No return or exchange requests.</p>`}
       `,
       onMount: (body) => {
         body.querySelector('#cu-save-note').onclick = (e) => app.withBtnLoading(e.currentTarget, async () => {
@@ -3650,14 +3788,18 @@ export async function renderCustomers(root, { app }) {
     });
   };
 
-  root.querySelectorAll('[data-cust]').forEach(el => el.onclick = () => openCustDrawer(rows.find(x => x.id === el.dataset.cust)));
+  root.querySelectorAll('[data-cust]').forEach(el => el.onclick = () => openCustDrawer(allCustomers.find(x => x.id === el.dataset.cust)));
   app.bindKebabMenus(root, (key) => {
-    const u = rows.find(x => x.id === key.replace('cust:', ''));
+    const u = allCustomers.find(x => x.id === key.replace('cust:', ''));
     if (!u) return [];
-    const wa = app.buildWhatsAppUrl(u.phone, 'customerContact', { customerName: u.name || u.displayName || 'Customer' }, 'Hi {{customerName}}, reaching out from {{storeName}}.');
+    const wa = u.resolvedPhone
+      ? app.buildWhatsAppUrl(u.resolvedPhone, 'customerContact', { customerName: u.resolvedName }, 'Hi {{customerName}}, reaching out from {{storeName}}.')
+      : '';
     return [
       { label: 'View Profile', icon: 'eye', onClick: () => openCustDrawer(u) },
-      ...(wa ? [{ label: 'WhatsApp Customer', icon: 'message', href: wa }] : []),
+      wa
+        ? { label: 'WhatsApp Message', icon: 'message', href: wa }
+        : { label: 'WhatsApp Message (No phone)', icon: 'message', disabled: true },
       ...(u.email ? [{ label: 'Email Customer', icon: 'file', href: `mailto:${u.email}` }] : [])
     ];
   });

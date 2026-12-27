@@ -41,7 +41,6 @@ Production-ready, mobile-friendly, **zero-build** e-commerce administration cons
 | `inventory_logs/{id}` | Admin (append-only) | **Never** | Immutable movement audit (`PURCHASE_IN`, `MANUAL_IN`, `MANUAL_OUT`, `ORDER_DEDUCTION`, `ORDER_RESTOCK`, `RETURN_RESTOCK`, `STOCK_CORRECTION`) |
 | `suppliers/{id}` | Admin (`inventory`) | **Never** | Vendor contacts & PO links |
 | `purchase_orders/{id}` | Admin (`inventory`) | **Never** | Partial/full goods receiving only increases stock on actual receipt |
-| `support_tickets/{id}` | Customer (create) / Admin (Action Center close) | Owner only | Pinned as High Priority in Action Center until closed (no Support sidebar tab) |
 | `admin_users/{uid}` | **Owner only** | Self / Owner | Configurable RBAC role & granular `permissions[]`; non-owners cannot modify |
 | `activity_logs/{id}` | Active Admin (append-only) | Owner / `audit_logs` | Strictly immutable audit trail (no update/delete) |
 

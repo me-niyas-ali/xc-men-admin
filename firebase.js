@@ -91,7 +91,6 @@ export const COLLECTIONS = {
   suppliers: 'suppliers',
   purchaseOrders: 'purchase_orders',
   adminUsers: 'admin_users',
-  supportTickets: 'support_tickets',
   activityLogs: 'activity_logs',
   shippingZones: 'shipping_zones'
 };
