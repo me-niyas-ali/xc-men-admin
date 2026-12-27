@@ -1237,6 +1237,6 @@ export function renderViewSkeleton(routeId) {
   if (['settings', 'homepage', 'policies', 'marketing', 'bulk-io', 'reports'].includes(routeId)) {
     return renderEditorSkeleton({ withTabs: routeId !== 'settings' });
   }
-  const tabbed = ['orders', 'payments', 'shipments', 'inventory', 'returns', 'reviews', 'support'].includes(routeId);
+  const tabbed = ['orders', 'payments', 'shipments', 'inventory', 'returns', 'reviews'].includes(routeId);
   return renderTableSkeleton({ withTabs: tabbed });
 }

@@ -186,7 +186,7 @@ service cloud.firestore {
     // Prefer Cloud Function `placeOrder` for authoritative price/stock/coupon verification.
     match /orders/{orderId} {
       allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
-        hasPermission('orders') || hasPermission('payments') || hasPermission('support');
+        hasPermission('orders') || hasPermission('payments');
       allow create: if (isSignedIn() &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'Pending' &&
@@ -216,7 +216,7 @@ service cloud.firestore {
     // ---------- 9. Returns & Exchanges ----------
     match /returns/{returnId} {
       allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
-        hasPermission('returns') || hasPermission('orders') || hasPermission('support');
+        hasPermission('returns') || hasPermission('orders');
       allow create: if isSignedIn() &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.status == 'Requested' &&
@@ -262,14 +262,15 @@ service cloud.firestore {
       allow delete: if isOwner() && resource.data.status == 'Draft';
     }
 
-    // ---------- 13. Support Tickets ----------
+    // ---------- 13. Support Tickets (Action Center High-Priority Queue) ----------
+    // No separate Support sidebar tab; customers log enquiries before WhatsApp handoff and admins close them in Action Center.
     match /support_tickets/{ticketId} {
       allow read: if (isSignedIn() && resource.data.userId == request.auth.uid) ||
-        hasPermission('support') || hasPermission('orders');
-      allow create: if (isSignedIn() && request.resource.data.userId == request.auth.uid &&
-        request.resource.data.status == 'Open') ||
-        hasPermission('support');
-      allow update: if hasPermission('support') || hasPermission('orders');
+        hasPermission('dashboard') || hasPermission('orders') || isOwner();
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Open';
+      allow update: if hasPermission('dashboard') || hasPermission('orders') || isOwner();
       allow delete: if isOwner();
     }
 

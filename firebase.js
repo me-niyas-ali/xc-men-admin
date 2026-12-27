@@ -139,8 +139,7 @@ export const DEFAULT_STORE_SETTINGS = {
   maintenanceMode: false,
   whatsappTemplates: {
     orderConfirmed: 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} for {{total}} is confirmed! We will share tracking shortly.',
-    orderShipped: 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} has shipped via {{courier}}. Tracking: {{trackingNumber}}',
-    supportReply: 'Hi {{customerName}}, reaching out from {{storeName}} regarding your enquiry #{{ticketId}}.'
+    orderShipped: 'Hi {{customerName}}, your {{storeName}} order #{{orderId}} has shipped via {{courier}}. Tracking: {{trackingNumber}}'
   }
 };
 
@@ -158,7 +157,6 @@ export const ALL_PERMISSIONS = [
   { key: 'homepage', label: 'Homepage CMS Editor' },
   { key: 'policies', label: 'Policies & Content Pages' },
   { key: 'reviews', label: 'Review Moderation' },
-  { key: 'support', label: 'Support Tickets & Enquiries' },
   { key: 'reports', label: 'Reports & Analytics' },
   { key: 'settings', label: 'Store Settings & Branding' },
   { key: 'audit_logs', label: 'View Admin Activity Logs' },

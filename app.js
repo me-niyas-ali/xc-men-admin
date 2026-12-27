@@ -15,7 +15,7 @@ import {
 } from './utils.js';
 import { renderDashboard, renderActionCenter, renderOrders, renderPayments, renderShipments, renderReturns, renderCustomers } from './views-core.js';
 import { renderProducts, renderCategories, renderBrands, renderInventory, renderSuppliers, renderPurchaseOrders, renderBulkIo } from './views-catalog.js';
-import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderSupport, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
+import { renderCoupons, renderMarketing, renderHomepage, renderStoreSettings, renderShippingZones, renderReviews, renderPolicies, renderReports, renderAdminUsers, renderActivityLogs } from './views-growth.js';
 
 // ---------- Global Shared Application State ----------
 export const state = {
@@ -67,7 +67,7 @@ export const NAV_GROUPS = [
       { id: 'payments', label: 'Payments & UPI', icon: 'card', perm: 'payments', subtitle: 'Manual UPI verification & refund tracking', badgeKey: 'pendingUpi' },
       { id: 'shipments', label: 'Shipments', icon: 'truck', perm: 'shipping', subtitle: 'Couriers, tracking URLs & delivery attempts' },
       { id: 'returns', label: 'Returns & Exchanges', icon: 'repeat', perm: 'returns', subtitle: 'Approvals, inspection & safe restocking', badgeKey: 'pendingReturns' },
-      { id: 'customers', label: 'Customers', icon: 'users', perm: 'customers', subtitle: 'Profiles, LTV, orders & support history' }
+      { id: 'customers', label: 'Customers', icon: 'users', perm: 'customers', subtitle: 'Profiles, LTV & order history' }
     ]
   },
   {
@@ -100,7 +100,6 @@ export const NAV_GROUPS = [
       { id: 'homepage', label: 'Homepage Editor', icon: 'layout', perm: 'homepage', subtitle: 'Announcements, hero, banners & sections' },
       { id: 'policies', label: 'Policies & Content', icon: 'file', perm: 'policies', subtitle: 'Shipping, return, refund, privacy & terms' },
       { id: 'shipping-zones', label: 'Shipping Zones', icon: 'mapPin', perm: 'shipping', subtitle: 'PIN code rules, fees & delivery checks' },
-      { id: 'support', label: 'Support Tickets', icon: 'message', perm: 'support', subtitle: 'Customer enquiries & quick replies', badgeKey: 'openTickets' },
       { id: 'settings', label: 'Store Settings', icon: 'settings', perm: 'settings', subtitle: 'Branding, currency, payments, tax & ops' },
       { id: 'admin-users', label: 'Admin Users & Roles', icon: 'shield', perm: 'manage_admins', subtitle: 'Owner-only RBAC & permission management' },
       { id: 'activity-logs', label: 'Activity Logs', icon: 'history', perm: 'audit_logs', subtitle: 'Immutable admin audit trail' },
@@ -132,7 +131,6 @@ const ROUTE_RENDERERS = {
   policies: renderPolicies,
   'shipping-zones': renderShippingZones,
   reviews: renderReviews,
-  support: renderSupport,
   reports: renderReports,
   settings: renderStoreSettings,
   'admin-users': renderAdminUsers,
@@ -323,8 +321,10 @@ export async function refreshCollections(names = null) {
     state.cache.reviews = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
   });
   load('supportTickets', async () => {
-    const list = await safeGetDocs(COLLECTIONS.supportTickets);
-    state.cache.supportTickets = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
+    if (hasPermission(state.admin, 'dashboard') || hasPermission(state.admin, 'orders')) {
+      const list = await safeGetDocs(COLLECTIONS.supportTickets);
+      state.cache.supportTickets = list.sort((a, b) => (toDate(b.createdAt || b.createdAtMs)?.getTime() || 0) - (toDate(a.createdAt || a.createdAtMs)?.getTime() || 0));
+    }
   });
   load('shippingZones', async () => { state.cache.shippingZones = await safeGetDocs(COLLECTIONS.shippingZones); });
   load('inventoryLogs', async () => {
@@ -367,12 +367,14 @@ function computeNavBadges() {
     String(o.status || '').toLowerCase() !== 'cancelled' &&
     ['requested', 'pending'].includes(String(o.cancellationRequest?.status || '').toLowerCase())
   ).length;
+  const openTickets = (state.cache.supportTickets || []).filter(t =>
+    !['closed', 'resolved'].includes(String(t.status || 'Open').toLowerCase())
+  ).length;
   const pendingConfirm = state.cache.orders.filter(o =>
     String(o.status || 'Pending') === 'Pending' &&
     !(String(o.paymentMethod || '').toUpperCase() === 'UPI' && !o.paymentVerified && String(o.paymentStatus || '').toLowerCase() !== 'rejected') &&
     !['requested', 'pending'].includes(String(o.cancellationRequest?.status || '').toLowerCase())
   ).length;
-  const openTickets = state.cache.supportTickets.filter(t => ['Open', 'In Progress'].includes(t.status || 'Open')).length;
   const pendingReturns = state.cache.returns.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status)).length;
   const lowStockCount = state.cache.products.filter(p => {
     const sm = p.sizeStock || {};
@@ -385,11 +387,11 @@ function computeNavBadges() {
     pendingUpi,
     pendingConfirm,
     cancelRequests,
+    openTickets,
     pendingReturns,
     lowStockCount,
-    urgentTotal: cancelRequests + pendingConfirm + pendingUpi + pendingReturns + openTickets,
-    pendingReviews: state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === 'pending').length,
-    openTickets
+    urgentTotal: cancelRequests + openTickets + pendingConfirm + pendingUpi + pendingReturns,
+    pendingReviews: state.cache.reviews.filter(r => String(r.status || 'pending').toLowerCase() === 'pending').length
   };
 }
 
@@ -442,8 +444,8 @@ function attachLiveListeners() {
     ));
   }
 
-  // Real-time support ticket notifications for Action Center & sidebar badge
-  if (hasPermission(state.admin, 'support') || hasPermission(state.admin, 'dashboard')) {
+  // Real-time open support tickets pinned in Action Center until closed (no Support sidebar tab)
+  if (hasPermission(state.admin, 'dashboard') || hasPermission(state.admin, 'orders')) {
     state.unsubscribers.push(onSnapshot(
       query(collection(db, COLLECTIONS.supportTickets), limit(150)),
       (snap) => {
@@ -1216,7 +1218,7 @@ async function verifyAdminAndBoot(user) {
       uid: user.uid,
       email: user.email || adminData?.email || '',
       displayName: adminData?.displayName || user.displayName || (user.email || 'Admin').split('@')[0],
-      role: claims.role === 'owner' ? 'owner' : (adminData?.role || (activeByClaim ? 'owner' : 'support')),
+      role: claims.role === 'owner' ? 'owner' : (adminData?.role || (activeByClaim ? 'owner' : 'manager')),
       permissions: Array.isArray(adminData?.permissions) ? adminData.permissions : (claims.role === 'owner' ? ['*'] : undefined),
       active: true
     };

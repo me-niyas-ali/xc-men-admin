@@ -430,37 +430,55 @@ export async function renderActionCenter(root, { app }) {
   const ticketsAll = state.cache.supportTickets || [];
 
   const cancelReqList = ordersAll.filter(o => isPendingCancelRequest(o));
+  const openTickets = ticketsAll.filter(t => !['closed', 'resolved'].includes(String(t.status || 'Open').toLowerCase()));
   const toConfirm = ordersAll.filter(o => String(o.status || 'Pending') === 'Pending' && !isUnverifiedUpi(o) && !isPendingCancelRequest(o));
   const upiQueue = ordersAll.filter(o => isUnverifiedUpi(o));
   const codQueue = ordersAll.filter(o => isUnpaidCod(o));
   const returnQueue = returnsAll.filter(r => ['Requested', 'Return In Transit', 'Received', 'Inspection'].includes(r.status));
-  const supportQueue = ticketsAll.filter(t => ['Open', 'In Progress'].includes(t.status || 'Open'));
   const lowStockList = products.filter(p => {
     const entries = Object.entries(p.sizeStock || {});
     const total = entries.reduce((s, [, q]) => s + Math.max(0, Number(q || 0)), 0);
     return total <= 0 || entries.some(([sz, q]) => Number(q || 0) <= Number(p.reorderLevels?.[sz] ?? p.defaultReorderLevel ?? 5));
   });
 
+  const highPriorityTasks = [
+    ...cancelReqList.map(o => {
+      const ts = o.cancellationRequest?.requestedAt || o.updatedAt || o.createdAt || o.createdAtMs;
+      return {
+        kind: 'cancel', priority: 'high', sortTs: toDate(ts)?.getTime() || 0,
+        id: o.id, ref: o.orderNumber || o.id.slice(0, 10),
+        tag: 'Cancel Request', badge: 'badge-danger',
+        title: o.customerName || o.shippingAddress?.name || 'Customer',
+        sub: `Reason: ${o.cancellationRequest?.reason || 'No reason provided'} · ${fmtRelativeAge(ts) || fmtDate(ts)}`,
+        amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o
+      };
+    }),
+    ...openTickets.map(t => {
+      const ts = t.createdAt || t.createdAtMs;
+      const shortId = String(t.id || '').slice(0, 8).toUpperCase();
+      const wa = app.buildWhatsAppUrl(
+        t.customerPhone,
+        'ticketReply',
+        { customerName: t.customerName || 'Customer', ticketId: shortId },
+        'Hi {{customerName}}, reaching out from {{storeName}} regarding your open ticket #{{ticketId}}.'
+      );
+      return {
+        kind: 'ticket', priority: 'high', sortTs: toDate(ts)?.getTime() || 0,
+        id: t.id, ref: `#${shortId}`,
+        tag: 'Open Ticket', badge: 'badge-danger',
+        title: `${t.customerName || 'Customer'} — ${t.category || 'General'}`,
+        sub: `${t.message || 'No message'}${t.orderRef ? ` · Order #${t.orderRef}` : ''} · ${fmtRelativeAge(ts) || fmtDate(ts)}`,
+        amt: t.status || 'Open', copyVal: t.orderRef || t.customerPhone || `#${shortId}`, waUrl: wa
+      };
+    })
+  ].sort((a, b) => b.sortTs - a.sortTs);
+
   const tasks = [
-    ...cancelReqList.map(o => ({
-      kind: 'cancel', priority: 'high', id: o.id, ref: o.orderNumber || o.id.slice(0, 10),
-      tag: 'Cancel Request', badge: 'badge-danger',
-      title: o.customerName || o.shippingAddress?.name || 'Customer',
-      sub: `Reason: ${o.cancellationRequest?.reason || 'No reason provided'} · ${fmtRelativeAge(o.cancellationRequest?.requestedAt || o.updatedAt || o.createdAtMs) || fmtDate(o.cancellationRequest?.requestedAt || o.createdAtMs)}`,
-      amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o
-    })),
+    ...highPriorityTasks,
     ...toConfirm.map(o => ({ kind: 'confirm', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'To Confirm', badge: 'badge-warning', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.shippingAddress?.city || '—'} · ${o.paymentMethod || 'COD'} · ${fmtRelativeAge(o.createdAt || o.createdAtMs) || fmtDate(o.createdAt || o.createdAtMs)}`, amt: fmtMoney(o.total || 0), copyVal: o.orderNumber || o.id, order: o })),
     ...upiQueue.map(o => ({ kind: 'upi', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'Verify UPI', badge: 'badge-info', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.utr ? `UTR: ${o.utr}` : 'UTR not submitted'} · Confirm exact credit in bank app`, amt: fmtMoney(o.total || 0), copyVal: o.utr || o.orderNumber || o.id, order: o })),
     ...codQueue.map(o => ({ kind: 'cod', id: o.id, ref: o.orderNumber || o.id.slice(0, 10), tag: 'COD Open', badge: 'badge-accent', title: o.customerName || o.shippingAddress?.name || 'Customer', sub: `${o.status || 'Pending'} · Collect ${fmtMoney(getCodCollectionAmount(o))}`, amt: fmtMoney(getCodCollectionAmount(o)), copyVal: o.customerPhone || o.orderNumber || o.id, order: o })),
     ...returnQueue.map(r => ({ kind: 'returns', id: r.id, ref: r.orderNumber || r.orderId || r.id.slice(0, 10), tag: 'Return (7d)', badge: 'badge-warning', title: r.customerName || 'Customer', sub: `${r.type || 'Return'} · ${r.status || 'Requested'}`, amt: r.refundAmount ? fmtMoney(r.refundAmount) : 'Inspect', copyVal: r.orderNumber || r.orderId || r.id })),
-    ...supportQueue.map(t => ({
-      kind: 'support', id: t.id, ref: `#${t.id.slice(0, 8)}`,
-      tag: t.status === 'In Progress' ? 'Support · Active' : 'Support Ticket', badge: 'badge-info',
-      title: `${t.customerName || 'Customer'} — ${t.category || 'General'}`,
-      sub: `${String(t.message || '').slice(0, 110)}${t.orderRef ? ` · Order #${t.orderRef}` : ''}`,
-      amt: fmtRelativeAge(t.createdAt || t.createdAtMs) || 'New',
-      copyVal: t.orderRef || t.customerPhone || ''
-    })),
     ...lowStockList.map(p => {
       const tot = Object.values(p.sizeStock || {}).reduce((s, q) => s + Math.max(0, Number(q || 0)), 0);
       return { kind: 'stock', id: p.id, ref: (p.styleCode || 'UNASSIGNED').toUpperCase(), tag: tot <= 0 ? 'Out of Stock' : 'Low Stock', badge: 'badge-danger', title: p.title || 'Product', sub: `${p.colour || 'Standard'} · ${fmtNum(tot)} total unit(s) left`, amt: `${fmtNum(tot)} left`, copyVal: (p.styleCode || '').toUpperCase() };
@@ -468,9 +486,9 @@ export async function renderActionCenter(root, { app }) {
   ];
 
   const tabCounts = {
-    all: tasks.length, cancel: cancelReqList.length, confirm: toConfirm.length,
-    upi: upiQueue.length, cod: codQueue.length, returns: returnQueue.length,
-    support: supportQueue.length, stock: lowStockList.length
+    all: tasks.length, cancel: cancelReqList.length, ticket: openTickets.length,
+    confirm: toConfirm.length, upi: upiQueue.length, cod: codQueue.length,
+    returns: returnQueue.length, stock: lowStockList.length
   };
   const visible = actionState.tab === 'all' ? tasks : tasks.filter(t => t.kind === actionState.tab);
 
@@ -478,7 +496,7 @@ export async function renderActionCenter(root, { app }) {
     <div class="view-header">
       <div class="view-header-meta">
         <h2 style="font-size:24px;letter-spacing:-0.025em">Action Center</h2>
-        <p>${tasks.length ? `${tasks.length} item(s) waiting across cancellations, orders, UPI, COD, returns, support &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
+        <p>${tasks.length ? `${tasks.length} item(s) waiting across cancel requests, open tickets, orders, UPI, COD, returns &amp; stock.` : 'All caught up — zero pending items right now.'}</p>
       </div>
       <div class="btn-row">
         ${state.returnTo?.route === 'dashboard' ? '' : '<button type="button" class="btn btn-secondary" id="ac-back-ov">← Back to Overview</button>'}
@@ -486,7 +504,7 @@ export async function renderActionCenter(root, { app }) {
     </div>
 
     <div class="tabs">
-      ${[['all','All'],['cancel','Cancel Requests'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['support','Support'],['stock','Low Stock']].map(([k, l]) =>
+      ${[['all','All'],['cancel','Cancel Requests'],['ticket','Support Tickets'],['confirm','To Confirm'],['upi','UPI Check'],['cod','COD Open'],['returns','Returns'],['stock','Low Stock']].map(([k, l]) =>
         `<button type="button" class="tab-btn ${actionState.tab === k ? 'active' : ''}" data-actab="${k}">${l} <span class="tab-count">${tabCounts[k]}</span></button>`
       ).join('')}
     </div>
@@ -507,11 +525,11 @@ export async function renderActionCenter(root, { app }) {
           <div class="btn-row" style="flex-shrink:0">
             <strong class="tabular text-sm">${esc(t.amt)}</strong>
             ${t.kind === 'cancel' ? `<button type="button" class="btn btn-sm btn-danger" data-ac-order="${esc(t.id)}">Review Cancel</button>` : ''}
+            ${t.kind === 'ticket' ? `${t.waUrl ? `<a class="btn btn-sm btn-secondary" href="${esc(t.waUrl)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button type="button" class="btn btn-sm btn-danger" data-ac-close-ticket="${esc(t.id)}">Close Ticket</button>` : ''}
             ${t.kind === 'confirm' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-confirm="${esc(t.id)}">Confirm</button>` : ''}
             ${t.kind === 'upi' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-order="${esc(t.id)}">Verify UTR</button>` : ''}
             ${t.kind === 'cod' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-order="${esc(t.id)}">Open Order</button>` : ''}
             ${t.kind === 'returns' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-nav="returns">Review →</button>` : ''}
-            ${t.kind === 'support' ? `<button type="button" class="btn btn-sm btn-primary" data-ac-nav="support">Reply →</button>` : ''}
             ${t.kind === 'stock' ? `<button type="button" class="btn btn-sm btn-secondary" data-ac-nav="inventory">Restock →</button>` : ''}
           </div>
         </div>`).join('') : `<div class="empty-state"><strong>All caught up!</strong><p>No pending tasks in this queue right now.</p></div>`}
@@ -523,6 +541,32 @@ export async function renderActionCenter(root, { app }) {
   root.querySelectorAll('[data-ac-copy]').forEach(b => b.onclick = async () => {
     try { await navigator.clipboard.writeText(b.dataset.acCopy); app.toast(`Copied ${b.dataset.acCopy}`, 'success'); }
     catch { app.toast('Copy unavailable in this browser.', 'warning'); }
+  });
+  root.querySelectorAll('[data-ac-close-ticket]').forEach(b => b.onclick = async () => {
+    const t = openTickets.find(x => x.id === b.dataset.acCloseTicket);
+    if (!t) return;
+    const shortId = String(t.id || '').slice(0, 8).toUpperCase();
+    const ok = await app.confirmDialog({
+      title: `Close Ticket #${shortId}?`,
+      message: 'This marks the ticket Closed and removes it from both Action Center and the storefront Open Tickets list.',
+      confirmText: 'Close Ticket',
+      danger: true
+    });
+    if (!ok) return;
+    app.withBtnLoading(b, async () => {
+      try {
+        await updateDoc(doc(db, COLLECTIONS.supportTickets, t.id), {
+          status: 'Closed',
+          closedAt: serverTimestamp(),
+          closedBy: state.admin.email,
+          updatedAt: serverTimestamp()
+        });
+        await app.log('TICKET_CLOSED', 'support_ticket', t.id, `Closed ticket #${shortId} (${t.customerName || 'Customer'})`, { status: t.status || 'Open' }, { status: 'Closed' });
+        await app.refresh(['supportTickets']);
+        app.toast(`Ticket #${shortId} closed.`, 'success');
+        renderActionCenter(root, { app });
+      } catch (err) { app.toast(friendlyFirebaseError(err), 'error'); }
+    }, 'Closing…');
   });
   root.querySelectorAll('[data-ac-confirm]').forEach(b => b.onclick = () => app.withBtnLoading(b, async () => {
     const o = ordersAll.find(x => x.id === b.dataset.acConfirm);
@@ -3576,7 +3620,6 @@ export async function renderCustomers(root, { app }) {
 
   const openCustDrawer = (u) => {
     const userReturns = state.cache.returns.filter(r => r.userId === u.id);
-    const userTickets = state.cache.supportTickets.filter(t => t.userId === u.id || t.customerEmail === u.email);
     app.openDrawer({
       title: u.name || u.displayName || 'Customer Profile',
       subtitle: u.email || u.phone || u.id,
@@ -3591,7 +3634,7 @@ export async function renderCustomers(root, { app }) {
         <button class="btn btn-secondary btn-sm mb-4" id="cu-save-note">Save Note</button>
         <h3 style="margin:0 0 8px;font-size:13.5px">Order History (${u.myOrders.length})</h3>
         ${u.myOrders.length ? `<div class="panel mb-4"><table class="data-table compact"><tbody>${u.myOrders.slice(0, 12).map(o => `<tr><td class="mono">${esc(o.orderNumber || o.id.slice(0,8))}</td><td>${esc(fmtDate(o.createdAt || o.createdAtMs))}</td><td><span class="badge ${badgeClassForStatus(o.status)}">${esc(o.status)}</span></td><td class="num">${esc(fmtMoney(o.total))}</td></tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-muted mb-4">No orders placed yet.</p>`}
-        <h3 style="margin:0 0 8px;font-size:13.5px">Returns (${userReturns.length}) · Support Tickets (${userTickets.length})</h3>
+        <h3 style="margin:0 0 8px;font-size:13.5px">Returns (${userReturns.length})</h3>
         <p class="text-xs text-muted">Saved addresses count: ${(u.addresses || []).length}</p>
       `,
       onMount: (body) => {
@@ -3611,7 +3654,7 @@ export async function renderCustomers(root, { app }) {
   app.bindKebabMenus(root, (key) => {
     const u = rows.find(x => x.id === key.replace('cust:', ''));
     if (!u) return [];
-    const wa = app.buildWhatsAppUrl(u.phone, 'supportReply', { customerName: u.name || u.displayName || 'Customer', ticketId: 'Profile' });
+    const wa = app.buildWhatsAppUrl(u.phone, 'customerContact', { customerName: u.name || u.displayName || 'Customer' }, 'Hi {{customerName}}, reaching out from {{storeName}}.');
     return [
       { label: 'View Profile', icon: 'eye', onClick: () => openCustDrawer(u) },
       ...(wa ? [{ label: 'WhatsApp Customer', icon: 'message', href: wa }] : []),
