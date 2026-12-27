@@ -163,6 +163,56 @@ export async function renderCoupons(root, { app }) {
 // ============================================================================
 let mktTab = 'flash';
 
+const DEFAULT_COLLECTION_CONFIGS = [
+  { key: 'trending', label: 'Trending Now', layout: 'list', visible: true, limit: 8, builtin: true },
+  { key: 'bestsellers', label: 'Bestsellers', layout: 'grid', visible: true, limit: 8, builtin: true },
+  { key: 'newArrivals', label: 'New Arrivals', layout: 'list', visible: true, limit: 8, builtin: true },
+  { key: 'sale', label: 'Sale', layout: 'grid', visible: true, limit: 8, builtin: true },
+  { key: 'featured', label: 'Featured', layout: 'grid', visible: true, limit: 8, builtin: true },
+  { key: 'limitedStock', label: 'Limited Stock', layout: 'list', visible: true, limit: 8, builtin: true }
+];
+
+function slugCollectionKey(label) {
+  return String(label || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `col-${Date.now()}`;
+}
+
+function normalizeCollectionConfigs(m) {
+  const builtinKeys = new Set(DEFAULT_COLLECTION_CONFIGS.map(c => c.key));
+  const existing = Array.isArray(m?.collectionConfigs) ? m.collectionConfigs : [];
+  const out = [];
+  const seen = new Set();
+
+  existing.forEach(raw => {
+    if (!raw || !raw.key || seen.has(raw.key)) return;
+    seen.add(raw.key);
+    const base = DEFAULT_COLLECTION_CONFIGS.find(d => d.key === raw.key);
+    out.push({
+      key: String(raw.key),
+      label: String(raw.label || base?.label || raw.key).trim(),
+      layout: raw.layout === 'grid' ? 'grid' : (raw.layout === 'list' ? 'list' : (base?.layout || 'grid')),
+      visible: raw.visible !== false,
+      limit: Math.min(24, Math.max(2, Number(raw.limit || base?.limit || 8))),
+      builtin: builtinKeys.has(raw.key)
+    });
+  });
+
+  DEFAULT_COLLECTION_CONFIGS.forEach(def => {
+    if (!seen.has(def.key)) {
+      seen.add(def.key);
+      out.push({ ...def });
+    }
+  });
+
+  Object.keys(m?.collections || {}).forEach(k => {
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push({ key: k, label: k.replace(/[-_]+/g, ' ').replace(/\b\w/g, ch => ch.toUpperCase()), layout: 'grid', visible: true, limit: 8, builtin: false });
+    }
+  });
+
+  return out;
+}
+
 export async function renderMarketing(root, { app }) {
   const { state } = app;
   if (!state.cache.marketing) {
@@ -170,10 +220,11 @@ export async function renderMarketing(root, { app }) {
     state.cache.marketing = snap.exists() ? snap.data() : {
       flashSales: [], discounts: [], bundles: [], bxgy: [],
       collections: { newArrivals: [], bestsellers: [], trending: [], sale: [], featured: [], limitedStock: [] },
-      loyalty: { enabled: false, pointsPer100: 5, pointValue: 1, referralReward: 100, minRedeemPoints: 100, expiryDays: 180 }
+      collectionConfigs: DEFAULT_COLLECTION_CONFIGS.map(c => ({ ...c }))
     };
   }
   const m = state.cache.marketing;
+  if (mktTab === 'loyalty') mktTab = 'flash';
   const products = state.cache.products || [];
   const labelForCodeOrId = (token) => {
     const t = String(token || '').trim();
@@ -182,7 +233,9 @@ export async function renderMarketing(root, { app }) {
   };
   const saveMkt = (msg, btn = null) => app.withBtnLoading(btn, async () => {
     try {
-      await setDoc(doc(db, COLLECTIONS.settings, 'marketing'), { ...m, updatedAt: serverTimestamp() });
+      const { loyalty: _removedLoyalty, ...cleanMkt } = m;
+      state.cache.marketing = cleanMkt;
+      await setDoc(doc(db, COLLECTIONS.settings, 'marketing'), { ...cleanMkt, updatedAt: serverTimestamp() });
       await app.log('MARKETING_UPDATED', 'settings', 'marketing', msg);
       app.toast(msg, 'success');
       renderMarketing(root, { app });
@@ -191,10 +244,10 @@ export async function renderMarketing(root, { app }) {
 
   root.innerHTML = `
     <div class="view-header">
-      <div class="view-header-meta"><h2>Marketing &amp; Promotions</h2><p>Flash sales, bundles, Buy X Get Y, curated collections &amp; loyalty schema stored in <code>settings/marketing</code>.</p></div>
+      <div class="view-header-meta"><h2>Marketing &amp; Promotions</h2><p>Flash sales, bundles, Buy X Get Y, and ordered storefront collection sections (Grid or List view) stored in <code>settings/marketing</code>.</p></div>
     </div>
     <div class="tabs">
-      ${[['flash','Flash Sales'],['bundles','Bundles & BXGY'],['collections','Collections'],['loyalty','Referral & Loyalty']].map(([k, lbl]) =>
+      ${[['flash','Flash Sales'],['bundles','Bundles & BXGY'],['collections','Collections']].map(([k, lbl]) =>
         `<button class="tab-btn ${mktTab === k ? 'active' : ''}" data-mtab="${k}">${lbl}</button>`).join('')}
     </div>
     <div class="panel"><div class="panel-body" id="mkt-body"></div></div>
@@ -217,7 +270,17 @@ export async function renderMarketing(root, { app }) {
       </div>
       <button class="btn btn-primary btn-sm mb-4" id="fs-add">${icon('plus', 14)} Add Flash Sale</button>
       <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Campaign</th><th class="num">Discount</th><th>Ends</th><th>Products / Styles</th><th>Status</th><th class="text-right">Action</th></tr></thead><tbody>
-        ${(m.flashSales || []).map((f, i) => `<tr><td><strong>${esc(f.name)}</strong></td><td class="num">${f.discount}%</td><td>${esc(f.endDate || '—')}</td><td class="text-xs">${esc((f.styleCodes || []).map(labelForCodeOrId).join(', ') || 'All products')}</td><td><span class="badge ${f.active ? 'badge-success' : 'badge-danger'}">${f.active ? 'Active' : 'Paused'}</span></td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-fsdel="${i}">Remove</button></td></tr>`).join('') || `<tr><td colspan="6" class="text-muted text-center" style="padding:18px">No flash sales configured.</td></tr>`}
+        ${(m.flashSales || []).map((f, i) => `<tr>
+          <td><strong>${esc(f.name)}</strong></td>
+          <td class="num">${f.discount}%</td>
+          <td>${esc(f.endDate || '—')}</td>
+          <td class="text-xs">${esc((f.styleCodes || []).map(labelForCodeOrId).join(', ') || 'All products')}</td>
+          <td><span class="badge ${f.active !== false ? 'badge-success' : 'badge-danger'}">${f.active !== false ? 'Active' : 'Paused'}</span></td>
+          <td class="text-right" style="white-space:nowrap">
+            <button type="button" class="btn btn-sm btn-ghost" data-fstog="${i}">${f.active !== false ? 'Pause' : 'Resume'}</button>
+            <button type="button" class="btn btn-sm btn-ghost text-danger" data-fsdel="${i}">Remove</button>
+          </td>
+        </tr>`).join('') || `<tr><td colspan="6" class="text-muted text-center" style="padding:18px">No flash sales configured.</td></tr>`}
       </tbody></table></div>`;
 
     const renderChips = () => {
@@ -248,23 +311,46 @@ export async function renderMarketing(root, { app }) {
       }];
       saveMkt(`Added flash sale: ${name}`, e.currentTarget);
     };
+    body.querySelectorAll('[data-fstog]').forEach(b => b.onclick = (e) => {
+      const idx = Number(b.dataset.fstog);
+      m.flashSales[idx].active = m.flashSales[idx].active === false;
+      saveMkt(m.flashSales[idx].active ? 'Flash sale resumed' : 'Flash sale paused', e.currentTarget);
+    });
     body.querySelectorAll('[data-fsdel]').forEach(b => b.onclick = (e) => { m.flashSales.splice(Number(b.dataset.fsdel), 1); saveMkt('Removed flash sale', e.currentTarget); });
   } else if (mktTab === 'bundles') {
+    let bnCodes = [];
+    let bxCodes = [];
     body.innerHTML = `
+      <div class="alert alert-info text-xs mb-3"><strong>Live on Storefront:</strong> Active Bundle Offers and Buy X Get Y rules apply automatically in Cart &amp; Checkout. Leave eligible products empty to apply storewide. If both apply to overlapping items, the larger discount is applied.</div>
       <div class="grid-2">
         <div>
           <h3 style="margin:0 0 10px;font-size:14px">Bundle Offer (Buy 2+ Save)</h3>
           <div class="form-grid">
-            <div class="field"><label>Offer Title</label><input id="bn-title" placeholder="Buy 2 Tees, Save ₹200" /></div>
+            <div class="field col-span-2"><label>Offer Title</label><input id="bn-title" placeholder="Buy 2 Tees, Save ₹200" /></div>
             <div class="field"><label>Min Qty</label><input id="bn-qty" type="number" min="2" value="2" /></div>
             <div class="field"><label>Discount Value</label><input id="bn-val" type="number" min="1" value="15" /></div>
-            <div class="field"><label>Type</label><select id="bn-type"><option value="percentage">%</option><option value="flat">Flat ${esc(app.currency())}</option></select></div>
+            <div class="field col-span-2"><label>Type</label><select id="bn-type"><option value="percentage">Percentage (%)</option><option value="flat">Flat ${esc(app.currency())}</option></select></div>
+          </div>
+          <div class="field">
+            <label>Eligible Products (Optional — empty = all products)</label>
+            <div id="bn-picker"></div>
+            <div id="bn-chips" class="prod-chip-list"></div>
           </div>
           <button class="btn btn-primary btn-sm mb-3" id="bn-add">${icon('plus', 14)} Add Bundle</button>
           <div class="table-wrap panel"><table class="data-table compact">
-            <thead><tr><th>Offer</th><th class="num">Min Qty</th><th class="num">Discount</th><th class="text-right">Action</th></tr></thead>
+            <thead><tr><th>Offer</th><th class="num">Min Qty</th><th class="num">Discount</th><th>Scope</th><th>Status</th><th class="text-right">Action</th></tr></thead>
             <tbody>
-              ${(m.bundles || []).length ? m.bundles.map((x, i) => `<tr><td><strong>${esc(x.title)}</strong></td><td class="num">${x.minQty}+</td><td class="num">${x.discountType === 'percentage' ? `${x.discountValue}%` : esc(app.fmtMoney(x.discountValue))}</td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-bndel="${i}">Remove</button></td></tr>`).join('') : `<tr><td colspan="4" class="text-center text-muted" style="padding:14px">No bundle offers yet.</td></tr>`}
+              ${(m.bundles || []).length ? m.bundles.map((x, i) => `<tr>
+                <td><strong>${esc(x.title)}</strong></td>
+                <td class="num">${x.minQty}+</td>
+                <td class="num">${x.discountType === 'percentage' ? `${x.discountValue}%` : esc(app.fmtMoney(x.discountValue))}</td>
+                <td class="text-xs">${esc((x.styleCodes || []).map(labelForCodeOrId).join(', ') || 'All')}</td>
+                <td><span class="badge ${x.active !== false ? 'badge-success' : 'badge-danger'}">${x.active !== false ? 'Active' : 'Paused'}</span></td>
+                <td class="text-right" style="white-space:nowrap">
+                  <button type="button" class="btn btn-sm btn-ghost" data-bntog="${i}">${x.active !== false ? 'Pause' : 'Resume'}</button>
+                  <button type="button" class="btn btn-sm btn-ghost text-danger" data-bndel="${i}">Remove</button>
+                </td>
+              </tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:14px">No bundle offers yet.</td></tr>`}
             </tbody>
           </table></div>
         </div>
@@ -275,96 +361,238 @@ export async function renderMarketing(root, { app }) {
             <div class="field"><label>Buy X Qty</label><input id="bx-x" type="number" min="1" value="2" /></div>
             <div class="field"><label>Get Y Free</label><input id="bx-y" type="number" min="1" value="1" /></div>
           </div>
+          <div class="field">
+            <label>Eligible Products (Optional — empty = all products)</label>
+            <div id="bx-picker"></div>
+            <div id="bx-chips" class="prod-chip-list"></div>
+          </div>
           <button class="btn btn-primary btn-sm mb-3" id="bx-add">${icon('plus', 14)} Add BXGY Rule</button>
           <div class="table-wrap panel"><table class="data-table compact">
-            <thead><tr><th>Rule</th><th class="num">Buy X</th><th class="num">Get Y</th><th class="text-right">Action</th></tr></thead>
+            <thead><tr><th>Rule</th><th class="num">Buy X</th><th class="num">Get Y</th><th>Scope</th><th>Status</th><th class="text-right">Action</th></tr></thead>
             <tbody>
-              ${(m.bxgy || []).length ? m.bxgy.map((x, i) => `<tr><td><strong>${esc(x.title)}</strong></td><td class="num">${x.buyQty}</td><td class="num">${x.getQty}</td><td class="text-right"><button class="btn btn-sm btn-ghost text-danger" data-bxdel="${i}">Remove</button></td></tr>`).join('') : `<tr><td colspan="4" class="text-center text-muted" style="padding:14px">No BXGY rules yet.</td></tr>`}
+              ${(m.bxgy || []).length ? m.bxgy.map((x, i) => `<tr>
+                <td><strong>${esc(x.title)}</strong></td>
+                <td class="num">${x.buyQty}</td>
+                <td class="num">${x.getQty}</td>
+                <td class="text-xs">${esc((x.styleCodes || []).map(labelForCodeOrId).join(', ') || 'All')}</td>
+                <td><span class="badge ${x.active !== false ? 'badge-success' : 'badge-danger'}">${x.active !== false ? 'Active' : 'Paused'}</span></td>
+                <td class="text-right" style="white-space:nowrap">
+                  <button type="button" class="btn btn-sm btn-ghost" data-bxtog="${i}">${x.active !== false ? 'Pause' : 'Resume'}</button>
+                  <button type="button" class="btn btn-sm btn-ghost text-danger" data-bxdel="${i}">Remove</button>
+                </td>
+              </tr>`).join('') : `<tr><td colspan="6" class="text-center text-muted" style="padding:14px">No BXGY rules yet.</td></tr>`}
             </tbody>
           </table></div>
         </div>
       </div>`;
+
+    const drawChips = (boxId, arr, attr) => {
+      const box = body.querySelector(boxId);
+      box.innerHTML = arr.map((code, idx) => `<span class="prod-chip-item">${esc(labelForCodeOrId(code))}<button type="button" data-${attr}="${idx}" title="Remove">×</button></span>`).join('');
+      box.querySelectorAll(`[data-${attr}]`).forEach(b => b.onclick = () => { arr.splice(Number(b.dataset[attr]), 1); drawChips(boxId, arr, attr); });
+    };
+    const bnPk = app.mountProductPicker(body.querySelector('#bn-picker'), {
+      products,
+      placeholder: 'Search products for bundle…',
+      onSelect: (p) => {
+        if (!p) return;
+        const code = (p.styleCode || p.id).toUpperCase();
+        if (!bnCodes.includes(code)) { bnCodes.push(code); drawChips('#bn-chips', bnCodes, 'bnc'); }
+        bnPk?.setValue('');
+      }
+    });
+    const bxPk = app.mountProductPicker(body.querySelector('#bx-picker'), {
+      products,
+      placeholder: 'Search products for BXGY…',
+      onSelect: (p) => {
+        if (!p) return;
+        const code = (p.styleCode || p.id).toUpperCase();
+        if (!bxCodes.includes(code)) { bxCodes.push(code); drawChips('#bx-chips', bxCodes, 'bxc'); }
+        bxPk?.setValue('');
+      }
+    });
+
     body.querySelector('#bn-add').onclick = (e) => {
-      const title = body.querySelector('#bn-title').value.trim(); if (!title) return;
-      m.bundles = [...(m.bundles || []), { title, minQty: Number(body.querySelector('#bn-qty').value), discountValue: Number(body.querySelector('#bn-val').value), discountType: body.querySelector('#bn-type').value, active: true }];
+      const title = body.querySelector('#bn-title').value.trim();
+      if (!title) return app.toast('Bundle title required.', 'warning');
+      m.bundles = [...(m.bundles || []), {
+        title,
+        minQty: Math.max(2, Number(body.querySelector('#bn-qty').value || 2)),
+        discountValue: Math.max(1, Number(body.querySelector('#bn-val').value || 1)),
+        discountType: body.querySelector('#bn-type').value,
+        styleCodes: [...bnCodes],
+        active: true
+      }];
       saveMkt('Bundle offer saved', e.currentTarget);
     };
     body.querySelector('#bx-add').onclick = (e) => {
-      const title = body.querySelector('#bx-title').value.trim(); if (!title) return;
-      m.bxgy = [...(m.bxgy || []), { title, buyQty: Number(body.querySelector('#bx-x').value), getQty: Number(body.querySelector('#bx-y').value), active: true }];
+      const title = body.querySelector('#bx-title').value.trim();
+      if (!title) return app.toast('BXGY title required.', 'warning');
+      m.bxgy = [...(m.bxgy || []), {
+        title,
+        buyQty: Math.max(1, Number(body.querySelector('#bx-x').value || 1)),
+        getQty: Math.max(1, Number(body.querySelector('#bx-y').value || 1)),
+        styleCodes: [...bxCodes],
+        active: true
+      }];
       saveMkt('Buy X Get Y rule saved', e.currentTarget);
     };
+    body.querySelectorAll('[data-bntog]').forEach(b => b.onclick = (e) => {
+      const idx = Number(b.dataset.bntog);
+      m.bundles[idx].active = m.bundles[idx].active === false;
+      saveMkt(m.bundles[idx].active ? 'Bundle resumed' : 'Bundle paused', e.currentTarget);
+    });
+    body.querySelectorAll('[data-bxtog]').forEach(b => b.onclick = (e) => {
+      const idx = Number(b.dataset.bxtog);
+      m.bxgy[idx].active = m.bxgy[idx].active === false;
+      saveMkt(m.bxgy[idx].active ? 'BXGY rule resumed' : 'BXGY rule paused', e.currentTarget);
+    });
     body.querySelectorAll('[data-bndel]').forEach(b => b.onclick = (e) => { m.bundles.splice(Number(b.dataset.bndel), 1); saveMkt('Bundle removed', e.currentTarget); });
     body.querySelectorAll('[data-bxdel]').forEach(b => b.onclick = (e) => { m.bxgy.splice(Number(b.dataset.bxdel), 1); saveMkt('BXGY removed', e.currentTarget); });
-  } else if (mktTab === 'collections') {
-    const colKeys = [['newArrivals','New Arrivals'],['bestsellers','Bestsellers'],['trending','Trending'],['sale','Sale'],['featured','Featured'],['limitedStock','Limited Stock']];
-    const draftCols = Object.fromEntries(colKeys.map(([k]) => [k, [...(m.collections?.[k] || [])]]));
-    body.innerHTML = `
-      <div class="table-wrap panel mb-3"><table class="data-table compact form-table">
-        <thead><tr><th style="width:160px">Collection</th><th style="min-width:260px">Add Product (Search)</th><th>Assigned Products</th></tr></thead>
-        <tbody>
-          ${colKeys.map(([k, lbl]) => `<tr>
-            <td><strong>${lbl}</strong></td>
-            <td><div id="col-pk-${k}"></div></td>
-            <td><div id="col-ch-${k}" class="prod-chip-list" style="margin:0"></div></td>
-          </tr>`).join('')}
-        </tbody>
-      </table></div>
-      <button class="btn btn-primary" id="col-save">Save Collections</button>`;
-
-    colKeys.forEach(([k]) => {
-      const renderColChips = () => {
-        const box = body.querySelector(`#col-ch-${k}`);
-        if (!draftCols[k].length) { box.innerHTML = `<span class="text-xs text-muted">None assigned</span>`; return; }
-        box.innerHTML = draftCols[k].map((val, i) => `
-          <span class="prod-chip-item">${esc(labelForCodeOrId(val))}<button type="button" data-cdel="${k}:${i}" title="Remove">×</button></span>`).join('');
-        box.querySelectorAll('[data-cdel]').forEach(b => b.onclick = () => {
-          const [ck, idx] = b.dataset.cdel.split(':');
-          draftCols[ck].splice(Number(idx), 1);
-          renderColChips();
-        });
-      };
-      renderColChips();
-      const pk = app.mountProductPicker(body.querySelector(`#col-pk-${k}`), {
-        products,
-        placeholder: 'Search & add product…',
-        onSelect: (p) => {
-          if (!p) return;
-          const token = p.styleCode ? p.styleCode.toUpperCase() : p.id;
-          if (!draftCols[k].includes(token)) { draftCols[k].push(token); renderColChips(); }
-          pk?.setValue('');
-        }
-      });
-    });
-
-    body.querySelector('#col-save').onclick = (e) => {
-      m.collections = draftCols;
-      saveMkt('Curated collections updated', e.currentTarget);
-    };
   } else {
-    const l = m.loyalty || {};
-    body.innerHTML = `
-      <div class="alert alert-warning"><strong>Security Notice:</strong> Loyalty point accrual, referral reward issuance, expiry, and redemption must be executed inside a trusted Cloud Function to prevent client-side abuse or double redemption.</div>
-      <div class="form-grid">
-        <div class="field"><label>Points Earned per 100 Spent</label><input id="ly-earn" type="number" value="${l.pointsPer100 ?? 5}" /></div>
-        <div class="field"><label>Value per Point (${esc(app.currency())})</label><input id="ly-val" type="number" step="0.1" value="${l.pointValue ?? 1}" /></div>
-        <div class="field"><label>Referral Reward (${esc(app.currency())})</label><input id="ly-ref" type="number" value="${l.referralReward ?? 100}" /></div>
-        <div class="field"><label>Min Points to Redeem</label><input id="ly-min" type="number" value="${l.minRedeemPoints ?? 100}" /></div>
-        <div class="field"><label>Point Expiry (Days)</label><input id="ly-exp" type="number" value="${l.expiryDays ?? 180}" /></div>
-      </div>
-      <label class="switch mb-3"><input type="checkbox" id="ly-en" ${l.enabled ? 'checked' : ''} /><span class="switch-track"></span><span>Enable Loyalty &amp; Referral Schema Config</span></label><br/>
-      <button class="btn btn-primary" id="ly-save">Save Loyalty Config</button>`;
-    body.querySelector('#ly-save').onclick = (e) => {
-      m.loyalty = {
-        enabled: body.querySelector('#ly-en').checked,
-        pointsPer100: Number(body.querySelector('#ly-earn').value || 0),
-        pointValue: Number(body.querySelector('#ly-val').value || 0),
-        referralReward: Number(body.querySelector('#ly-ref').value || 0),
-        minRedeemPoints: Number(body.querySelector('#ly-min').value || 0),
-        expiryDays: Number(body.querySelector('#ly-exp').value || 180)
-      };
-      saveMkt('Loyalty & referral settings saved', e.currentTarget);
+    let draftCfg = normalizeCollectionConfigs(m).map(c => ({ ...c }));
+    const draftCols = Object.fromEntries(draftCfg.map(c => [c.key, [...(m.collections?.[c.key] || [])]]));
+
+    const syncDraftFromDom = () => {
+      draftCfg.forEach((cfg, idx) => {
+        const lblInp = body.querySelector(`[data-col-lbl="${idx}"]`);
+        const laySel = body.querySelector(`[data-col-lay="${idx}"]`);
+        const limInp = body.querySelector(`[data-col-lim="${idx}"]`);
+        const visChk = body.querySelector(`[data-col-vis="${idx}"]`);
+        if (lblInp) cfg.label = lblInp.value.trim() || cfg.label;
+        if (laySel) cfg.layout = laySel.value === 'list' ? 'list' : 'grid';
+        if (limInp) cfg.limit = Math.min(24, Math.max(2, Number(limInp.value || cfg.limit || 8)));
+        if (visChk) cfg.visible = visChk.checked;
+      });
     };
+
+    const drawCollections = () => {
+      body.innerHTML = `
+        <div class="alert alert-info text-xs mb-3">Each visible collection renders as its own section on the storefront homepage in the exact order below, using your chosen <strong>Grid</strong> or <strong>List</strong> layout.</div>
+        <div class="form-grid-3 mb-3" style="align-items:end">
+          <div class="field" style="margin:0"><label>New Custom Collection Title</label><input id="col-new-lbl" placeholder="e.g. Winter Essentials" /></div>
+          <div class="field" style="margin:0"><label>Default Layout</label><select id="col-new-lay"><option value="grid">Grid View</option><option value="list">List View</option></select></div>
+          <div class="btn-row">
+            <input id="col-new-lim" type="number" min="2" max="24" value="8" class="tabular" style="width:76px;height:38px;border:1px solid var(--border);border-radius:8px;padding:0 10px;text-align:right" title="Max items" />
+            <button type="button" class="btn btn-secondary btn-sm" id="col-add-btn" style="height:38px">${icon('plus', 14)} Add Collection</button>
+          </div>
+        </div>
+        <div class="table-wrap panel mb-3"><table class="data-table compact form-table">
+          <thead><tr><th style="width:92px">Order</th><th style="min-width:170px">Section Heading</th><th style="width:118px">Layout</th><th style="width:78px">Limit</th><th style="width:76px">Show</th><th style="min-width:210px">Add Product (Search)</th><th style="min-width:180px">Assigned Products</th><th style="width:68px" class="text-right">Del</th></tr></thead>
+          <tbody>
+            ${draftCfg.map((c, idx) => `<tr>
+              <td style="white-space:nowrap">
+                <span class="tabular text-xs text-muted fw-700" style="margin-right:4px">#${idx + 1}</span>
+                <button type="button" class="btn btn-sm btn-ghost" data-col-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move Up" style="padding:2px 6px">↑</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-col-dn="${idx}" ${idx === draftCfg.length - 1 ? 'disabled' : ''} title="Move Down" style="padding:2px 6px">↓</button>
+              </td>
+              <td>
+                <input data-col-lbl="${idx}" value="${esc(c.label)}" style="width:100%" />
+                <div class="text-xs text-muted mono mt-1">${esc(c.key)}${c.builtin ? ' · built-in' : ' · custom'}</div>
+              </td>
+              <td>
+                <select data-col-lay="${idx}" style="width:100%">
+                  <option value="grid" ${c.layout === 'grid' ? 'selected' : ''}>Grid View</option>
+                  <option value="list" ${c.layout === 'list' ? 'selected' : ''}>List View</option>
+                </select>
+              </td>
+              <td><input data-col-lim="${idx}" type="number" min="2" max="24" value="${c.limit}" class="tabular" style="width:64px;text-align:right" /></td>
+              <td><label class="switch hp-switch-sm" style="margin:0"><input type="checkbox" data-col-vis="${idx}" ${c.visible !== false ? 'checked' : ''} /><span class="switch-track"></span></label></td>
+              <td><div id="col-pk-${esc(c.key)}"></div></td>
+              <td><div id="col-ch-${esc(c.key)}" class="prod-chip-list" style="margin:0"></div></td>
+              <td class="text-right">${c.builtin ? '<span class="text-xs text-muted">—</span>' : `<button type="button" class="btn btn-sm btn-ghost text-danger" data-col-rm="${idx}" title="Delete custom collection">×</button>`}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>
+        <button type="button" class="btn btn-primary" id="col-save">Save Collections</button>`;
+
+      draftCfg.forEach((cfg) => {
+        const k = cfg.key;
+        const renderColChips = () => {
+          const box = body.querySelector(`#col-ch-${k}`);
+          if (!box) return;
+          const items = draftCols[k] || [];
+          if (!items.length) {
+            box.innerHTML = `<span class="text-xs text-muted">${cfg.builtin ? 'Auto fallback' : 'None assigned'}</span>`;
+            return;
+          }
+          box.innerHTML = items.map((val, i) => `
+            <span class="prod-chip-item">${esc(labelForCodeOrId(val))}<button type="button" data-cdel="${esc(k)}:${i}" title="Remove">×</button></span>`).join('');
+          box.querySelectorAll('[data-cdel]').forEach(b => b.onclick = () => {
+            const [ck, i] = b.dataset.cdel.split(':');
+            draftCols[ck].splice(Number(i), 1);
+            renderColChips();
+          });
+        };
+        renderColChips();
+        const pk = app.mountProductPicker(body.querySelector(`#col-pk-${k}`), {
+          products,
+          placeholder: 'Search & add product…',
+          onSelect: (p) => {
+            if (!p) return;
+            const token = p.styleCode ? p.styleCode.toUpperCase() : p.id;
+            if (!draftCols[k]) draftCols[k] = [];
+            if (!draftCols[k].includes(token)) { draftCols[k].push(token); renderColChips(); }
+            pk?.setValue('');
+          }
+        });
+      });
+
+      body.querySelectorAll('[data-col-up]').forEach(b => b.onclick = () => {
+        syncDraftFromDom();
+        const idx = Number(b.dataset.colUp);
+        if (idx <= 0) return;
+        const [item] = draftCfg.splice(idx, 1);
+        draftCfg.splice(idx - 1, 0, item);
+        drawCollections();
+      });
+      body.querySelectorAll('[data-col-dn]').forEach(b => b.onclick = () => {
+        syncDraftFromDom();
+        const idx = Number(b.dataset.colDn);
+        if (idx >= draftCfg.length - 1) return;
+        const [item] = draftCfg.splice(idx, 1);
+        draftCfg.splice(idx + 1, 0, item);
+        drawCollections();
+      });
+      body.querySelectorAll('[data-col-rm]').forEach(b => b.onclick = () => {
+        syncDraftFromDom();
+        const idx = Number(b.dataset.colRm);
+        const removed = draftCfg[idx];
+        if (!removed || removed.builtin) return;
+        draftCfg.splice(idx, 1);
+        delete draftCols[removed.key];
+        drawCollections();
+      });
+      body.querySelector('#col-add-btn').onclick = () => {
+        syncDraftFromDom();
+        const label = body.querySelector('#col-new-lbl').value.trim();
+        if (!label) return app.toast('Enter a collection title.', 'warning');
+        let key = slugCollectionKey(label);
+        if (draftCfg.some(c => c.key === key)) {
+          let n = 2;
+          while (draftCfg.some(c => c.key === `${key}-${n}`)) n++;
+          key = `${key}-${n}`;
+        }
+        draftCfg.push({
+          key,
+          label,
+          layout: body.querySelector('#col-new-lay').value === 'list' ? 'list' : 'grid',
+          visible: true,
+          limit: Math.min(24, Math.max(2, Number(body.querySelector('#col-new-lim').value || 8))),
+          builtin: false
+        });
+        draftCols[key] = [];
+        drawCollections();
+      };
+      body.querySelector('#col-save').onclick = (e) => {
+        syncDraftFromDom();
+        m.collectionConfigs = draftCfg.map(({ builtin: _b, ...rest }, idx) => ({ ...rest, order: idx + 1 }));
+        m.collections = Object.fromEntries(draftCfg.map(c => [c.key, draftCols[c.key] || []]));
+        saveMkt('Storefront collections & order saved', e.currentTarget);
+      };
+    };
+
+    drawCollections();
   }
 }
 
@@ -496,6 +724,7 @@ export async function renderHomepage(root, { app }) {
               <span class="badge" id="hp-sec-badge">${secVisCount}/3 visible</span>
             </div>
             <div class="panel-body">
+              <div class="alert alert-info text-xs mb-3">To reorder storefront collection sections, add custom collections, or choose <strong>Grid</strong> vs <strong>List</strong> layout, go to <strong>Marketing &amp; Promos → Collections</strong>.</div>
               <div class="hp-list-stack">
                 ${[['trending','Trending'],['newArrivals','New Arrivals'],['bestsellers','Bestsellers']].map(([k, lbl]) => `
                   <div class="hp-prodsec-card">

@@ -2178,7 +2178,13 @@ export function openOrderDrawer(orderId, app, onChanged = () => {}) {
 
       <div class="kv-grid mb-4">
         <div><span>Subtotal</span>${esc(fmtMoney(order.subtotal || 0))}</div>
-        <div><span>Discount ${order.couponCode ? `(${esc(order.couponCode)})` : ''}</span>-${esc(fmtMoney(order.discount || 0))}</div>
+        <div><span>Discount ${(() => {
+          const tags = [
+            ...(Array.isArray(order.appliedPromos) ? order.appliedPromos.map(pr => esc(pr.title || pr.type)) : []),
+            ...(order.couponCode ? [esc(order.couponCode)] : [])
+          ].filter(Boolean);
+          return tags.length ? `(${tags.join(' · ')})` : '';
+        })()}</span>-${esc(fmtMoney(order.discount || 0))}</div>
         <div><span>Shipping</span>${esc(fmtMoney(order.shippingFee || 0))}</div>
         <div><span>Total</span><strong style="font-size:15px">${esc(fmtMoney(order.total || 0))}</strong>${order.refundedAmount ? ` <span class="text-danger text-xs">(Refunded ${esc(fmtMoney(order.refundedAmount))})</span>` : ''}</div>
       </div>

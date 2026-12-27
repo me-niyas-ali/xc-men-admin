@@ -87,7 +87,7 @@ export const NAV_GROUPS = [
     label: 'Grow',
     items: [
       { id: 'coupons', label: 'Coupons', icon: 'percent', perm: 'marketing', subtitle: 'Uppercase codes with exact-doc lookup' },
-      { id: 'marketing', label: 'Marketing & Promos', icon: 'sparkles', perm: 'marketing', subtitle: 'Flash sales, bundles, collections & loyalty' },
+      { id: 'marketing', label: 'Marketing & Promos', icon: 'sparkles', perm: 'marketing', subtitle: 'Flash sales, bundles, BXGY & collections' },
       { id: 'reviews', label: 'Reviews', icon: 'star', perm: 'reviews', subtitle: 'Moderate customer product reviews', badgeKey: 'pendingReviews' },
       { id: 'reports', label: 'Reports & Analytics', icon: 'chart', perm: 'reports', subtitle: 'Sales, product, inventory, payment & coupon reports' }
     ]

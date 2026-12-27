@@ -27,14 +27,14 @@ Production-ready, mobile-friendly, **zero-build** e-commerce administration cons
 | `settings/store` | Admin (`settings`) | Yes | Live store name, logo, currency (`₹`), COD/UPI config, shipping (`₹99` KL / `₹199` outside), 7-day return window, tax, GST, WhatsApp templates |
 | `settings/homepage` | Admin (`homepage`) | Yes | Announcement bar, hero section, promotional banners, featured categories, section visibility/limits |
 | `settings/policies` | Admin (`policies`) | Yes | Shipping, returns, refunds, exchanges, privacy, terms (supports `{{storeName}}` variables) |
-| `settings/marketing` | Admin (`marketing`) | Yes | Flash sales, bundles, BXGY, curated collections, loyalty/referral schema |
+| `settings/marketing` | Admin (`marketing`) | Yes | Flash sales, bundles, BXGY, ordered collections (`grid`/`list` layout) |
 | `products/{id}` | Admin (`catalog` / `inventory`) | Active only | Separate independent product document per colour (no grouping/colourway linking). **NO `costPrice` stored here.** |
 | `product_private/{id}` | Admin (`catalog` / `inventory`) | **Never** | Stores `costPrice` & private internal fields so public product queries never leak margins |
 | `categories/{slug}` | Admin (`catalog`) | Active only | Initial 9: Shirts, T-shirts, Pants, Jeans, Shorts, Hoodies, Jackets, Socks, Underwears |
 | `brands/{slug}` | Admin (`catalog`) | Active only | Brand directory with logo, description, sortOrder, active |
 | `coupons/{UPPER_CODE}` | Admin (`marketing`) | Exact `get` only | **Public `list` denied** to prevent scraping; storefront validates by exact doc read |
 | `shipping_zones/{id}` | Admin (`settings` / `shipping`) | Active only | Supported & blocked PIN codes, fees, free threshold, ETA |
-| `users/{uid}` | Customer (self) / Admin (`customers`) | **Never** | Cannot write `role`, `isAdmin`, `permissions`, `loyaltyPoints`, `totalSpent` from client |
+| `users/{uid}` | Customer (self) / Admin (`customers`) | **Never** | Cannot write `role`, `isAdmin`, `permissions`, `totalSpent`, `totalOrders` from client |
 | `orders/{id}` | Customer (create `Pending`) / Admin (`orders`/`payments`/`shipping`) | Owner only | `statusHistory`, `editHistory`, `shipment`, `refunds`, `stockRestored` guard |
 | `returns/{id}` | Customer (create `Requested`) / Admin (`returns`) | Owner only | `restocked` guard prevents duplicate stock restoration |
 | `reviews/{id}` | Customer (create `pending`) / Admin (`reviews`) | Approved only | Public sees `status == 'approved'` only |
@@ -63,8 +63,7 @@ Direct client-side Firestore writes are acceptable for admin operations protecte
 
 1. **`placeOrder` (Callable)** — Recomputes authoritative subtotal, tax, shipping fee, and coupon discount server-side; atomically decrements `products/{id}.sizeStock` and increments `coupons/{CODE}.usedCount`; rejects out-of-stock or unserviceable PIN codes; writes `ORDER_DEDUCTION` log.
 2. **`syncAdminClaims` (Firestore Trigger on `admin_users/{uid}`)** — Mirrors `role`, `active`, and `admin: true` into Firebase Auth Custom Claims for defense-in-depth alongside Firestore Security Rules.
-3. **`redeemLoyaltyPoints` / `processReferral` (Callable)** — Validates point balance, expiry, and order eligibility atomically to prevent double-spend abuse.
-4. **`initiateGatewayRefund` (Callable, optional)** — If Razorpay/Stripe is added later, executes real payment-gateway refunds and writes verified refund reference IDs.
+3. **`initiateGatewayRefund` (Callable, optional)** — If Razorpay/Stripe is added later, executes real payment-gateway refunds and writes verified refund reference IDs.
 
 ---
 
