@@ -1343,13 +1343,13 @@ export async function renderOrders(root, { app, params = {} }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No orders in this queue</strong><p>Switch queue tabs or adjust filters to view other orders.</p></div>`}
       </div>
-      <div class="pagination">
-        <span>Page ${orderUi.page} of ${totalPages} (${filtered.length} total)</span>
-        <div class="btn-row">
-          <button class="btn btn-sm btn-secondary" id="ord-prev" ${orderUi.page <= 1 ? 'disabled' : ''}>Previous</button>
-          <button class="btn btn-sm btn-secondary" id="ord-next" ${orderUi.page >= totalPages ? 'disabled' : ''}>Next</button>
-        </div>
-      </div>
+      ${renderPaginationBar('ord', {
+        page: orderUi.page,
+        totalPages,
+        total: filtered.length,
+        start: (orderUi.page - 1) * pageSize,
+        end: (orderUi.page - 1) * pageSize + rows.length
+      }, 'order(s)')}
     </div>
   `;
 
@@ -1361,8 +1361,7 @@ export async function renderOrders(root, { app, params = {} }) {
   root.querySelector('#ord-pay').onchange = (e) => { orderUi.payment = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-from').onchange = (e) => { orderUi.dateFrom = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
   root.querySelector('#ord-to').onchange = (e) => { orderUi.dateTo = e.target.value; orderUi.page = 1; renderOrders(root, { app }); };
-  root.querySelector('#ord-prev').onclick = () => { orderUi.page--; renderOrders(root, { app }); };
-  root.querySelector('#ord-next').onclick = () => { orderUi.page++; renderOrders(root, { app }); };
+  bindPagination(root, 'ord', () => orderUi.page, (p) => { orderUi.page = p; }, () => renderOrders(root, { app }));
 
   root.querySelector('#ord-sel-all').onchange = (e) => {
     rows.forEach(o => e.target.checked ? orderUi.selected.add(o.id) : orderUi.selected.delete(o.id));

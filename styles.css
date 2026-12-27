@@ -632,6 +632,18 @@ table.data-table.compact { min-width: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 10px 16px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--ink-muted);
 }
+.pagination-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pagination-pages { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pg-num {
+  min-width: 30px; height: 30px; padding: 0 8px; border-radius: 8px;
+  border: 1px solid var(--border); background: #fff; color: var(--ink-secondary);
+  font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  display: inline-grid; place-items: center; cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.pg-num:hover:not(.active) { background: var(--surface-subtle); border-color: var(--border-strong); color: var(--ink); }
+.pg-num.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+.pg-ellipsis { padding: 0 3px; color: var(--ink-muted); font-size: 12.5px; user-select: none; }
 
 /* ---------- Badges / Pills ---------- */
 .badge {

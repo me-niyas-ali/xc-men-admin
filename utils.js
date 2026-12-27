@@ -964,17 +964,36 @@ export function paginate(items, page = 1, pageSize = DEFAULT_PAGE_SIZE) {
   return { page: safePage, totalPages, total, start, end: start + rows.length, rows };
 }
 
+function buildPageList(cur, total) {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages = [1];
+  const left = Math.max(2, cur - 1);
+  const right = Math.min(total - 1, cur + 1);
+  if (left > 2) pages.push('…');
+  for (let p = left; p <= right; p++) pages.push(p);
+  if (right < total - 1) pages.push('…');
+  pages.push(total);
+  return pages;
+}
+
 export function renderPaginationBar(id, pg, noun = 'item(s)') {
   if (!pg || pg.total <= 0) return '';
   if (pg.totalPages <= 1) {
     return `<div class="pagination"><span>Showing ${pg.total} ${esc(noun)}</span><span class="text-xs text-muted">Page 1 of 1</span></div>`;
   }
+  const nums = buildPageList(pg.page, pg.totalPages);
   return `
-    <div class="pagination">
+    <div class="pagination" role="navigation" aria-label="Table pagination">
       <span>Showing ${pg.start + 1}–${pg.end} of ${pg.total} ${esc(noun)} · Page ${pg.page} of ${pg.totalPages}</span>
-      <div class="btn-row">
-        <button type="button" class="btn btn-sm btn-secondary" id="${esc(id)}-prev" ${pg.page <= 1 ? 'disabled' : ''}>Previous</button>
-        <button type="button" class="btn btn-sm btn-secondary" id="${esc(id)}-next" ${pg.page >= pg.totalPages ? 'disabled' : ''}>Next</button>
+      <div class="pagination-controls">
+        <button type="button" class="btn btn-sm btn-secondary" id="${esc(id)}-prev" ${pg.page <= 1 ? 'disabled' : ''}>← Prev</button>
+        <div class="pagination-pages">
+          ${nums.map(n => n === '…'
+            ? `<span class="pg-ellipsis" aria-hidden="true">…</span>`
+            : `<button type="button" class="pg-num ${n === pg.page ? 'active' : ''}" data-pg-${esc(id)}="${n}" aria-label="Page ${n}" aria-current="${n === pg.page ? 'page' : 'false'}">${n}</button>`
+          ).join('')}
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" id="${esc(id)}-next" data-total-pages="${pg.totalPages}" ${pg.page >= pg.totalPages ? 'disabled' : ''}>Next →</button>
       </div>
     </div>`;
 }
@@ -984,9 +1003,16 @@ export function bindPagination(root, id, getPage, setPage, rerender) {
     const cur = getPage();
     if (cur > 1) { setPage(cur - 1); rerender(); }
   });
-  root.querySelector(`#${id}-next`)?.addEventListener('click', () => {
-    setPage(getPage() + 1);
-    rerender();
+  root.querySelector(`#${id}-next`)?.addEventListener('click', (e) => {
+    const cur = getPage();
+    const total = Number(e.currentTarget?.dataset?.totalPages || 0);
+    if (!total || cur < total) { setPage(cur + 1); rerender(); }
+  });
+  root.querySelectorAll(`[data-pg-${id}]`).forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = Number(btn.getAttribute(`data-pg-${id}`));
+      if (target && target !== getPage()) { setPage(target); rerender(); }
+    });
   });
 }
 

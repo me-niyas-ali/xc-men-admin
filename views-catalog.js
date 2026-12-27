@@ -584,13 +584,7 @@ export async function renderProducts(root, { app, params = {} }) {
           </div>`;
         }).join('') : `<div class="empty-state"><strong>No matching products or SKUs</strong><p>Add your first XC MEN product, adjust filters, or import a catalog CSV.</p></div>`}
       </div>
-      <div class="pagination">
-        <span>Page ${prodUi.page} of ${totalPages} (${filtered.length} product(s))</span>
-        <div class="btn-row">
-          <button type="button" class="btn btn-sm btn-secondary" id="p-prev" ${prodUi.page <= 1 ? 'disabled' : ''}>Prev</button>
-          <button type="button" class="btn btn-sm btn-secondary" id="p-next" ${prodUi.page >= totalPages ? 'disabled' : ''}>Next</button>
-        </div>
-      </div>
+      ${renderPaginationBar('p', { page: prodUi.page, totalPages, total: filtered.length, start: (prodUi.page - 1) * pageSize, end: (prodUi.page - 1) * pageSize + rows.length }, 'product(s)')}
     </div>
   `;
 
@@ -614,8 +608,7 @@ export async function renderProducts(root, { app, params = {} }) {
     const [id, key] = pair.split(':');
     root.querySelector(`#${id}`).onchange = (e) => { prodUi[key] = e.target.value; prodUi.page = 1; renderProducts(root, { app }); };
   });
-  root.querySelector('#p-prev').onclick = () => { prodUi.page--; renderProducts(root, { app }); };
-  root.querySelector('#p-next').onclick = () => { prodUi.page++; renderProducts(root, { app }); };
+  bindPagination(root, 'p', () => prodUi.page, (p) => { prodUi.page = p; }, () => renderProducts(root, { app }));
   root.querySelector('#p-sel-all').onchange = (e) => {
     rows.forEach(r => e.target.checked ? prodUi.selected.add(r.id) : prodUi.selected.delete(r.id));
     renderProducts(root, { app });
@@ -1103,7 +1096,7 @@ export function openProductModal(existing, app, onSaved = () => {}, opts = {}) {
 let catPage = 1;
 export async function renderCategories(root, { app }) {
   const { state } = app;
-  const cats = [...state.cache.categories].sort((a, b) => compareAlphaNum(a.name, b.name));
+  const cats = [...state.cache.categories].sort((a, b) => (Number(a.sortOrder ?? 999) - Number(b.sortOrder ?? 999)) || compareAlphaNum(a.name, b.name));
   const catPg = paginate(cats, catPage);
   catPage = catPg.page;
   const pagedCats = catPg.rows;
@@ -1246,8 +1239,15 @@ export async function renderCategories(root, { app }) {
     const move = async (dir) => {
       const swap = idx + dir;
       if (swap < 0 || swap >= cats.length) return;
-      await updateDoc(doc(db, COLLECTIONS.categories, cats[idx].id), { sortOrder: swap + 1 });
-      await updateDoc(doc(db, COLLECTIONS.categories, cats[swap].id), { sortOrder: idx + 1 });
+      const ordered = [...cats];
+      const [moved] = ordered.splice(idx, 1);
+      ordered.splice(swap, 0, moved);
+      for (let i = 0; i < ordered.length; i++) {
+        const targetOrder = i + 1;
+        if (Number(ordered[i].sortOrder) !== targetOrder) {
+          await updateDoc(doc(db, COLLECTIONS.categories, ordered[i].id), { sortOrder: targetOrder });
+        }
+      }
       await app.refresh(['categories']); renderCategories(root, { app });
     };
     return [
